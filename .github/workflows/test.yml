@@ -125,8 +125,8 @@ jobs:
           docker logs rq
       - name: Runs as an ordinary user and took over the old data folder
         run: |
-          docker top rq -o uid,args
-          if docker top rq -o uid | tail -n +2 | awk '{print $1}' | grep -qx 0; then
+          docker top rq -o pid,uid,args
+          if docker top rq -o pid,uid | tail -n +2 | awk '{print $2}' | grep -qx 0; then
             echo "Something in the container runs as root."; exit 1
           fi
           test "$(stat -c %u:%g ci-data/old-file)" = "1000:1000"
