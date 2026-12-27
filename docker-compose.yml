@@ -1,0 +1,20 @@
+services:
+  requestarr:
+    image: ghcr.io/mrjustinstudio/requestarr:latest
+    container_name: requestarr
+    ports:
+      - "7979:7979"
+    environment:
+      # The user and group that own ./data. Requestarr runs as them, never as root.
+      # On Linux, `id` shows yours; on a Synology, use the ids of the user that owns the folder.
+      - PUID=1000
+      - PGID=1000
+      # Your time zone, like America/Chicago or Europe/London.
+      - TZ=Etc/UTC
+      # Behind a reverse proxy in another container? Put the proxy's own address
+      # here (the narrowest you can), so Requestarr believes the visitor address it
+      # passes on. Leave it out when people reach Requestarr directly.
+      # - REQUESTARR_TRUSTED_PROXIES=172.18.0.2
+    volumes:
+      - ./data:/data
+    restart: unless-stopped

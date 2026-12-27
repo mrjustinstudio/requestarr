@@ -1,0 +1,66 @@
+// Problem reports: what can be reported, the reasons for each kind, and
+// the words the Problems page uses for a replacement.
+
+// What the server needs to find something on the server, or null when it
+// isn't there (nothing to report yet).
+export function onServer(item) {
+  if (!item) return null;
+  if (item.kind === 'movie' && item.state === 'available') return { kind: 'movie', tmdb_id: item.tmdb_id };
+  if (item.kind === 'tv' && (item.seasons || []).some((s) => s.state === 'available')) {
+    return { kind: 'tv', tvdb_id: item.tvdb_id };
+  }
+  if (item.kind === 'book' && (item.formats || []).some((f) => f.state === 'available')) {
+    return { kind: 'book', provider: item.provider, foreign_id: item.foreign_id };
+  }
+  if (item.kind === 'game' && item.state === 'available' && item.provider) {
+    return { kind: 'game', provider: item.provider, foreign_id: item.foreign_id, platform: item.platform };
+  }
+  if (item.kind === 'comic' && item.scope === 'issue' && item.state === 'available' && item.target) {
+    return { kind: 'comic', provider: 'comicvine', foreign_id: item.target };
+  }
+  return null;
+}
+
+// The reasons that fit a kind, in the server's order, in that kind's words.
+// "Other" always comes last and asks for your own words.
+export function reasonsFor(types, kind) {
+  const fit = types.filter((t) => t.kinds.includes(kind));
+  return fit
+    .map((t) => ({
+      type: t.type,
+      label: t.type === 'other' ? 'Other: type your own' : t.labels?.[kind] || t.label,
+      noteNeeded: t.note_needed ?? t.type === 'other',
+    }))
+    .sort((a, b) => (a.type === 'other') - (b.type === 'other'));
+}
+
+// Reasons where "when does it happen" helps.
+export const TIME_FITS = ['sound', 'audio', 'subtitles', 'picture', 'play', 'other'];
+
+export function sizeWords(bytes) {
+  if (!bytes) return null;
+  const gb = bytes / 1e9;
+  return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
+}
+
+// "Bluray-1080p · 9.0 GB · English, French · 40 seeders · Nyaa · 12 days old"
+export function releaseLine(r) {
+  return [
+    r.quality,
+    sizeWords(r.size),
+    r.languages?.length ? r.languages.join(', ') : null,
+    r.protocol === 'torrent' && r.seeders !== null && r.seeders !== undefined
+      ? `${r.seeders} ${r.seeders === 1 ? 'seeder' : 'seeders'}`
+      : null,
+    r.indexer,
+    r.age_days !== null && r.age_days !== undefined ? `${r.age_days} ${r.age_days === 1 ? 'day' : 'days'} old` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+// "S01E02.mkv" or "S01E01.mkv, S01E02.mkv and 8 more"
+export function filesWords(files) {
+  if (files.length <= 3) return files.join(', ');
+  return `${files.slice(0, 2).join(', ')} and ${files.length - 2} more`;
+}

@@ -1,0 +1,17 @@
+# Keep the build small and keep local data (with its saved keys) out of it.
+.git
+.github
+**/node_modules
+**/.venv
+.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+data
+backend/requestarr/static
+mobile
+tv
+scripts
+docs
+*.md
+!README.md

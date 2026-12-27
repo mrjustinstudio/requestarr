@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Guides
+    url: https://wiki.mrjustin.studio/requestarr
+    about: Install, connecting apps, email alerts, moving from Ombi and help.
+  - name: Security problem
+    url: https://github.com/mrjustinstudio/requestarr/blob/main/SECURITY.md
+    about: Please report these by email, not in an issue.

@@ -1,0 +1,242 @@
+@import 'tailwindcss';
+
+/* Tailwind 3's colours for the families this app uses, so the update to
+ * Tailwind 4 (whose palette is brighter) leaves every colour as it was. */
+@theme {
+  --color-zinc-50: #fafafa;
+  --color-zinc-100: #f4f4f5;
+  --color-zinc-200: #e4e4e7;
+  --color-zinc-300: #d4d4d8;
+  --color-zinc-400: #a1a1aa;
+  --color-zinc-500: #71717a;
+  --color-zinc-600: #52525b;
+  --color-zinc-700: #3f3f46;
+  --color-zinc-800: #27272a;
+  --color-zinc-900: #18181b;
+  --color-zinc-950: #09090b;
+  --color-amber-50: #fffbeb;
+  --color-amber-100: #fef3c7;
+  --color-amber-200: #fde68a;
+  --color-amber-300: #fcd34d;
+  --color-amber-400: #fbbf24;
+  --color-amber-500: #f59e0b;
+  --color-amber-600: #d97706;
+  --color-amber-700: #b45309;
+  --color-amber-800: #92400e;
+  --color-amber-900: #78350f;
+  --color-amber-950: #451a03;
+  --color-emerald-50: #ecfdf5;
+  --color-emerald-100: #d1fae5;
+  --color-emerald-200: #a7f3d0;
+  --color-emerald-300: #6ee7b7;
+  --color-emerald-400: #34d399;
+  --color-emerald-500: #10b981;
+  --color-emerald-600: #059669;
+  --color-emerald-700: #047857;
+  --color-emerald-800: #065f46;
+  --color-emerald-900: #064e3b;
+  --color-emerald-950: #022c22;
+  --color-red-50: #fef2f2;
+  --color-red-100: #fee2e2;
+  --color-red-200: #fecaca;
+  --color-red-300: #fca5a5;
+  --color-red-400: #f87171;
+  --color-red-500: #ef4444;
+  --color-red-600: #dc2626;
+  --color-red-700: #b91c1c;
+  --color-red-800: #991b1b;
+  --color-red-900: #7f1d1d;
+  --color-red-950: #450a0a;
+  --color-gray-50: #f9fafb;
+  --color-gray-100: #f3f4f6;
+  --color-gray-200: #e5e7eb;
+  --color-gray-300: #d1d5db;
+  --color-gray-400: #9ca3af;
+  --color-gray-500: #6b7280;
+  --color-gray-600: #4b5563;
+  --color-gray-700: #374151;
+  --color-gray-800: #1f2937;
+  --color-gray-900: #111827;
+  --color-gray-950: #030712;
+}
+
+/* Tailwind 4 changed a few defaults; these keep the look Tailwind 3 had:
+ * borders without a colour are light grey, not the text colour; text box
+ * hints are grey; buttons show the pointing hand; the "Choose file" button
+ * stays the browser's own (Tailwind 4 strips it to bare text). */
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop {
+    border-color: var(--color-gray-200, currentColor);
+  }
+  ::file-selector-button {
+    padding: revert;
+    border: revert;
+    background-color: revert;
+    color: revert;
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-gray-400);
+  }
+  button:not(:disabled),
+  [role='button']:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+/* Phones: a quick double tap doesn't zoom the page. Pinch-zoom still
+ * works. `manipulation` allows panning and pinch-zoom but not
+ * double-tap-zoom; set on every element because a scrolling area stops
+ * the page's own value from reaching what's inside it. Anything that
+ * needs its own touch handling overrides this with a class. */
+@layer base {
+  * {
+    touch-action: manipulation;
+  }
+}
+
+/* Dark controls everywhere: scrollbars, drop-downs, date pickers and
+ * checkboxes use the browser's dark look, so no white strips. */
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+}
+
+/* In the utilities layer, not base: Tailwind 4 puts its classes in real CSS
+ * layers, where a class like text-xs would beat anything in base however
+ * specific. Here the more specific rule wins again, as it did before. */
+@layer utilities {
+  /* iOS zooms in when a text box under 16px gets focus; keep them at
+   * 16px on phones so tapping into one doesn't jump the page. */
+  @media (max-width: 767px) {
+    input:not([type='checkbox']):not([type='radio']):not([type='range']),
+    textarea,
+    select {
+      font-size: 16px;
+    }
+  }
+
+  /* Phones and touch screens: buttons, menus and text boxes are at least
+   * 44 px, the smallest size that's easy to tap. */
+  @media (max-width: 767px), (pointer: coarse) {
+    button {
+      min-height: 44px;
+      min-width: 44px;
+    }
+    select,
+    textarea,
+    input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='hidden']) {
+      min-height: 44px;
+    }
+    /* Checkboxes in table rows can't grow to 44 px without breaking the
+       rows; 24 px is far easier to hit than the browser's 13 px. */
+    input[type='checkbox'],
+    input[type='radio'] {
+      width: 1.5rem;
+      height: 1.5rem;
+    }
+  }
+}
+
+/* The phone menu (components/NavDrawer.jsx) slides in over a fading
+ * backdrop. */
+@keyframes nav-drawer-in {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+@keyframes nav-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.nav-drawer { animation: nav-drawer-in 200ms ease-out; }
+.nav-backdrop { animation: nav-backdrop-in 200ms ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .nav-drawer,
+  .nav-backdrop { animation: none; }
+}
+
+@layer components {
+  .field {
+    @apply w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-hidden;
+  }
+  .btn {
+    @apply rounded-md bg-amber-500 px-4 py-2 font-medium text-zinc-950 hover:bg-amber-400 disabled:opacity-50;
+  }
+  .btn-quiet {
+    @apply rounded-md border border-zinc-700 px-3 py-1.5 text-sm text-zinc-200 hover:bg-zinc-800 disabled:opacity-50;
+  }
+  .card {
+    @apply rounded-lg border border-zinc-800 bg-zinc-900 p-5;
+  }
+  /* The button under a poster or on a result card: dark with an amber
+   * outline, filling amber on hover, so a page of posters isn't a wall of
+   * amber. A page's own main button (a title page's Request) stays .btn. */
+  .btn-card {
+    @apply rounded-md border border-amber-500/70 bg-zinc-900 px-4 py-2 font-medium text-amber-300 hover:border-amber-400 hover:bg-amber-500 hover:text-zinc-950 disabled:opacity-50 disabled:hover:border-amber-500/70 disabled:hover:bg-zinc-900 disabled:hover:text-amber-300;
+  }
+
+  /* Posters grow with the room their row or grid has: 100cqw is the width
+   * of the .posters box around it (components/Posters.jsx), so a folded
+   * sidebar or a narrow column sizes them right too. About 98 px on a
+   * phone up to 176 px, which gives about 3 (and part of a 4th), 5, 7, 10
+   * and 12 posters at 390, 768, 1,280, 1,920 and 2,560 px. */
+  .posters {
+    container-type: inline-size;
+    --poster-gap: 0.75rem;
+    --poster-w: clamp(6rem, calc(3.87cqw + 5.25rem), 11rem);
+  }
+  .posters-small {
+    --poster-w: clamp(5.25rem, calc(3cqw + 4.5rem), 9rem);
+  }
+  @container (min-width: 40rem) {
+    .poster-row,
+    .poster-grid {
+      --poster-gap: 1rem;
+    }
+  }
+  .poster-grid {
+    display: grid;
+    gap: var(--poster-gap);
+    grid-template-columns: repeat(auto-fill, minmax(min(var(--poster-w), 100%), 1fr));
+  }
+  /* A row that scrolls sideways: no scrollbar until the mouse is over it,
+   * then a thin dark one (Safari before 26 uses the -webkit- rules). */
+  .poster-row {
+    display: flex;
+    gap: var(--poster-gap);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity;
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+    padding-bottom: 0.5rem;
+  }
+  .poster-row:hover,
+  .poster-row:focus-within {
+    scrollbar-color: var(--color-zinc-600) transparent;
+  }
+  .poster-row::-webkit-scrollbar {
+    height: 8px;
+    background: transparent;
+  }
+  .poster-row::-webkit-scrollbar-thumb {
+    border-radius: 4px;
+    background: transparent;
+  }
+  .poster-row:hover::-webkit-scrollbar-thumb {
+    background: var(--color-zinc-600);
+  }
+  .poster-row > li {
+    flex: none;
+    width: var(--poster-w);
+    scroll-snap-align: start;
+  }
+  /* The row's arrows sit over the middle of the pictures. */
+  .poster-arrow {
+    top: calc(var(--poster-w) * 0.75 - 1.375rem);
+  }
+}

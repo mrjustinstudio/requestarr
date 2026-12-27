@@ -1,0 +1,21 @@
+name: Idea or feature request
+description: Something Requestarr could do, or do better.
+labels: [idea]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would it help with?
+      description: The problem or wish, in your own words.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What could Requestarr do?
+      description: How you picture it working. Screenshots or examples from other apps help.
+  - type: textarea
+    id: else
+    attributes:
+      label: Anything else
+      description: Workarounds you use now, other apps it touches (Radarr, Sonarr, Bindarr, Arcadarr ...).

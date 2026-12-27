@@ -1,0 +1,1013 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Requestarr API",
+    "summary": "Let other apps ask for games for the people on your Requestarr.",
+    "description": "Requestarr lets people ask for movies, TV, books and games, and sends what an admin approves to\nRadarr, Sonarr, Bindarr and Arcadarr.\n\nThis API is for other apps that make requests for people, like a game library site. An app can:\n\n- check its key and a person's user name,\n- ask for a game from Arcadarr's list for that person,\n- list that person's game requests and see where each one stands,\n- take back a request that is still waiting for approval.\n\n## Signing calls\n\n1. An admin makes a key for the app in Requestarr: Settings, Apps. Type the app's name and press\n   Make a key. The key starts with `rqa_` and is shown only once.\n2. Send the key on every call, in the `X-Api-Key` header.\n3. Say whose request it is in the `X-Requestarr-User` header: that person's Requestarr user\n   name, in any case. The request then counts as theirs, with their request limits and their\n   alerts.\n\nGood to know:\n\n- A key opens only the routes listed here.\n- Requests made through an app always wait for an admin to approve them in Requestarr, because\n  whoever holds the key can name anyone.\n- A person has to sign in to Requestarr once before an app can ask for them.\n- Call the API from your server, not from a web page: Requestarr turns down `POST` and `DELETE`\n  calls that a browser sends from another site.\n\n## Errors\n\nErrors come back as JSON with a `detail` message written for people, ready to show as it is:\n\n```json\n{\"detail\": \"That app key isn't right. An admin makes one in Requestarr's Settings, under Apps.\"}\n```\n",
+    "version": "0.9.0"
+  },
+  "servers": [
+    {
+      "url": "{address}",
+      "description": "Your Requestarr",
+      "variables": {
+        "address": {
+          "default": "http://localhost:7979",
+          "description": "Your Requestarr's address, without /api at the end."
+        }
+      }
+    }
+  ],
+  "paths": {
+    "/api/service/ping": {
+      "get": {
+        "tags": [
+          "service"
+        ],
+        "summary": "Check the key and a person",
+        "description": "Answers 200 when the app key is right. To check a person as well, name them in `X-Requestarr-User`: `user` and `user_ref` come back null when no profile has that name.",
+        "operationId": "ping",
+        "security": [
+          {
+            "AppKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Requestarr-User",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The Requestarr user name of the person the app is asking for, in any case.",
+              "title": "X-Requestarr-User"
+            },
+            "description": "The Requestarr user name of the person the app is asking for, in any case."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PingOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The app key is missing or wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/service/requests": {
+      "post": {
+        "tags": [
+          "service"
+        ],
+        "summary": "Ask for a game",
+        "description": "Asks for a game from Arcadarr's list for the person named in `X-Requestarr-User`. It counts against their request limit, waits for an admin to approve it, and they get alerts as it moves along. Once approved, Arcadarr adds it as wanted.",
+        "operationId": "createRequest",
+        "security": [
+          {
+            "AppKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Requestarr-User",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The Requestarr user name of the person the app is asking for, in any case.",
+              "title": "X-Requestarr-User"
+            },
+            "description": "The Requestarr user name of the person the app is asking for, in any case."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListedGame"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GameRequest"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The app key is missing or wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "That person hasn't signed in to Requestarr yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No Requestarr profile has that user name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It's already on the server, already wanted, or someone already asked for it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlreadyAsked"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Arcadarr doesn't have that system or that game, `X-Requestarr-User` is missing, or the body doesn't fit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Unfit"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The person has reached their request limit for games.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Arcadarr didn't answer properly.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Arcadarr isn't connected to Requestarr yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "service"
+        ],
+        "summary": "List a person's game requests",
+        "description": "The game requests of the person named in `X-Requestarr-User`, newest first, including the ones they made on the website or phone app.",
+        "operationId": "listRequests",
+        "security": [
+          {
+            "AppKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "game",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only games for now.",
+              "title": "Kind"
+            },
+            "description": "Only games for now."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "description": "How many to send back at most.",
+              "default": 200,
+              "title": "Limit"
+            },
+            "description": "How many to send back at most."
+          },
+          {
+            "name": "X-Requestarr-User",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The Requestarr user name of the person the app is asking for, in any case.",
+              "title": "X-Requestarr-User"
+            },
+            "description": "The Requestarr user name of the person the app is asking for, in any case."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GameRequest"
+                  },
+                  "title": "Response Listrequests"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The app key is missing or wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "That person hasn't signed in to Requestarr yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No Requestarr profile has that user name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`X-Requestarr-User` is missing, or a parameter doesn't fit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Unfit"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/service/requests/{request_id}": {
+      "delete": {
+        "tags": [
+          "service"
+        ],
+        "summary": "Take back a waiting request",
+        "description": "Takes back one of the named person's own game requests while it still waits for approval. Answers 204 with no body.",
+        "operationId": "deleteRequest",
+        "security": [
+          {
+            "AppKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "description": "The request's id.",
+              "title": "Request Id"
+            },
+            "description": "The request's id."
+          },
+          {
+            "name": "X-Requestarr-User",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The Requestarr user name of the person the app is asking for, in any case.",
+              "title": "X-Requestarr-User"
+            },
+            "description": "The Requestarr user name of the person the app is asking for, in any case."
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "The app key is missing or wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "That person hasn't signed in to Requestarr yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No profile has that user name, or no such request of theirs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It no longer waits: an admin approved or declined it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`X-Requestarr-User` is missing, or the number doesn't fit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Unfit"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system/health": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Is it running?",
+        "description": "Answers 200 while Requestarr is running. No key needed: it's for uptime monitors and Docker's health check.",
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AlreadyAsked": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail",
+            "description": "What's already there, written for people."
+          },
+          "request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SeenRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request that's already there, or null when the game is already on the server or already wanted in Arcadarr."
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail",
+          "request"
+        ],
+        "title": "AlreadyAsked"
+      },
+      "GameRequest": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id",
+            "description": "The request's number in Requestarr."
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "description": "Always \"game\" here.",
+            "examples": [
+              "game"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "examples": [
+              "The Legend of Zelda: Ocarina of Time"
+            ]
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform",
+            "description": "Arcadarr's short name for the system.",
+            "examples": [
+              "n64"
+            ]
+          },
+          "platform_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform Name",
+            "description": "The system's full name.",
+            "examples": [
+              "Nintendo 64"
+            ]
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source",
+            "description": "The name of the app key it was asked through. Null when it was asked on the website or phone app."
+          },
+          "link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link",
+            "description": "The asking app's page for the game, if it sent one."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "approved",
+              "downloading",
+              "available",
+              "declined",
+              "failed",
+              "removed"
+            ],
+            "title": "Status",
+            "description": "Where it stands: pending (waiting for an admin), approved (sent to Arcadarr), downloading, available (ready to play), declined, or failed (Arcadarr couldn't take it)."
+          },
+          "decline_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decline Reason",
+            "description": "The admin's reason, when it was declined."
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "What went wrong, when it failed."
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "format": "date-time",
+            "title": "Created At",
+            "description": "When it was asked for."
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "format": "date-time",
+            "title": "Decided At",
+            "description": "When an admin approved or declined it."
+          },
+          "available_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "format": "date-time",
+            "title": "Available At",
+            "description": "When it became ready to play."
+          },
+          "mine": {
+            "type": "boolean",
+            "title": "Mine",
+            "description": "True: it's the named person's own request."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "platform",
+          "platform_name",
+          "source",
+          "link",
+          "status",
+          "decline_reason",
+          "error",
+          "created_at",
+          "decided_at",
+          "available_at",
+          "mine"
+        ],
+        "title": "GameRequest"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "Health": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok",
+            "description": "Always true while Requestarr is running."
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "title": "Health"
+      },
+      "ListedGame": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "game",
+            "title": "Kind",
+            "description": "Only games can be asked for through an app."
+          },
+          "platform": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.-]+$",
+            "title": "Platform",
+            "description": "Arcadarr's short name for the system, like n64 or snes."
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Title",
+            "description": "The game's name as it is in Arcadarr's list of every game for that system."
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key",
+            "description": "Your app's own id for the game. Requestarr matches by name."
+          },
+          "names": {
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Names",
+            "description": "Other names it goes by (regions, revisions); any one can match.",
+            "default": []
+          },
+          "link": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link",
+            "description": "Your app's page for the game, shown with the request. Only http and https links are kept."
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "platform",
+          "title"
+        ],
+        "title": "ListedGame",
+        "examples": [
+          {
+            "kind": "game",
+            "link": "https://games.example.com/n64/zelda-ocarina-of-time",
+            "names": [
+              "Zelda no Densetsu: Toki no Ocarina"
+            ],
+            "platform": "n64",
+            "title": "The Legend of Zelda: Ocarina of Time"
+          }
+        ]
+      },
+      "PingOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok",
+            "description": "Always true: the key is right."
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "Requestarr's version.",
+            "examples": [
+              "0.9.0"
+            ]
+          },
+          "app": {
+            "type": "string",
+            "title": "App",
+            "description": "The name the admin gave this app's key.",
+            "examples": [
+              "The Vault"
+            ]
+          },
+          "user": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User",
+            "description": "The named person's user name as Requestarr spells it. Null when no one was named or no profile has that name.",
+            "examples": [
+              "Kid"
+            ]
+          },
+          "user_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Ref",
+            "description": "Stays the same for that profile and changes if it's removed and made again under the same name. Keep it to tell that the person an app linked is still the same one.",
+            "examples": [
+              "5f2c0e9a1b7d4c3e"
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "version",
+          "app",
+          "user",
+          "user_ref"
+        ],
+        "title": "PingOut"
+      },
+      "Problem": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail",
+            "description": "What went wrong, written for people."
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "Problem"
+      },
+      "SeenRequest": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform"
+          },
+          "platform_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform Name"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "approved",
+              "downloading",
+              "available",
+              "declined",
+              "failed",
+              "removed"
+            ],
+            "title": "Status"
+          },
+          "mine": {
+            "type": "boolean",
+            "title": "Mine",
+            "description": "True when it's the named person's own request."
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "kind",
+          "title",
+          "platform",
+          "platform_name",
+          "status",
+          "mine"
+        ],
+        "title": "SeenRequest",
+        "description": "The request someone already made. All of it when it's the named\nperson's own; only what it is and where it stands when it's someone\nelse's."
+      },
+      "Unfit": {
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            ],
+            "title": "Detail",
+            "description": "A sentence, or, when the body or a parameter doesn't fit, a list of the problems, each with where (loc), what (msg) and the kind of problem (type)."
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "Unfit"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "AppKey": {
+        "type": "apiKey",
+        "description": "An app key, made by an admin in Requestarr's Settings, under Apps (Make a key). It starts with rqa_ and is shown only once.",
+        "in": "header",
+        "name": "X-Api-Key"
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "service",
+      "description": "Routes for other apps. Each call sends an app key (`X-Api-Key`)."
+    },
+    {
+      "name": "system",
+      "description": "The health check. No key needed."
+    }
+  ]
+}
