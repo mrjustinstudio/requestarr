@@ -28,6 +28,7 @@ import { NO_OPTIONS, optionsBody, optionsNotice, optionsOffered } from '../reque
 import { regionName } from '../place.js';
 import { N, labels, t, tp } from '../i18n.js';
 import { PageFailed, TitleLoading } from '../components/PageStates.jsx';
+import { imageSrc } from '../pictures.js';
 
 const STATE_WORD = labels({
   available: N('On the server'),
@@ -61,7 +62,7 @@ export function BigPicture({ src, alt, kind, badge, square = false }) {
   return (
     <div className="relative">
       {src ? (
-        <img src={src} alt={alt} className={`${shape} w-full rounded-md object-cover`} />
+        <img src={imageSrc(src)} alt={alt} className={`${shape} w-full rounded-md object-cover`} />
       ) : (
         <div className={`${shape} w-full rounded-md bg-zinc-800`} aria-hidden="true" />
       )}
@@ -509,7 +510,7 @@ function WhereToWatch({ watch }) {
             <dd className="flex flex-wrap gap-2">
               {watch[way].map((s) => (
                 <span key={s.id} className="flex items-center gap-1.5 rounded-sm border border-zinc-800 px-2 py-1 text-sm">
-                  {s.logo && <img src={s.logo} alt="" className="h-6 w-6 rounded-sm" loading="lazy" />}
+                  {s.logo && <img src={imageSrc(s.logo)} alt="" className="h-6 w-6 rounded-sm" loading="lazy" />}
                   {s.name}
                 </span>
               ))}

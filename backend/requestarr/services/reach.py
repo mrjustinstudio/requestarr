@@ -61,6 +61,10 @@ def _now() -> float:
 
 def tag(api_key: str | None) -> str:
     """A key's fingerprint for these records: never the key itself."""
+    # Reviewed: not password storage. A short fingerprint that tells whether the
+    # key that failed is still the saved one, kept with the reach records; the
+    # key itself is never kept there, and nobody signs in with it.
+    # codeql[py/weak-sensitive-data-hashing]
     return hashlib.blake2s((api_key or "").encode(), digest_size=8).hexdigest()
 
 

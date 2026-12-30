@@ -12,6 +12,7 @@ import { NO_OPTIONS, optionsBody, pickedName } from '../requestOptions.js';
 import { PosterGrid } from '../components/Posters.jsx';
 import { t, tp } from '../i18n.js';
 import { LoadingLines, PageFailed } from '../components/PageStates.jsx';
+import { imageSrc } from '../pictures.js';
 
 const SOURCE = { hardcover: 'Hardcover', google_books: 'Google Books', open_library: 'Open Library' };
 const ASKABLE = new Set(['none', 'joinable']);
@@ -32,7 +33,7 @@ function number(n) {
 
 function Cover({ book }) {
   return book.poster ? (
-    <img src={book.poster} alt="" loading="lazy" className="aspect-[2/3] w-full rounded-sm object-cover" />
+    <img src={imageSrc(book.poster)} alt="" loading="lazy" className="aspect-[2/3] w-full rounded-sm object-cover" />
   ) : (
     <div className="flex aspect-[2/3] w-full items-center justify-center rounded-sm bg-zinc-800 p-2 text-center text-xs text-zinc-500" aria-hidden="true">
       {book.title}

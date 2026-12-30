@@ -18,6 +18,7 @@ import { useFocusLater } from '../focusLater.js';
 import { BackButton, BigPicture, Status } from './Title.jsx';
 import { Bio } from './Person.jsx';
 import { N, t, tp } from '../i18n.js';
+import { imageSrc } from '../pictures.js';
 
 // A quiet button in the row of actions.
 const QUIET = 'btn-quiet flex h-10 items-center gap-2 px-3';
@@ -33,7 +34,7 @@ const WHICH = [
 
 function Cover({ album }) {
   return album.poster ? (
-    <img src={album.poster} alt="" loading="lazy" className="aspect-square w-full rounded-sm object-cover" />
+    <img src={imageSrc(album.poster)} alt="" loading="lazy" className="aspect-square w-full rounded-sm object-cover" />
   ) : (
     <div className="flex aspect-square w-full items-center justify-center rounded-sm bg-zinc-800 p-2 text-center text-xs text-zinc-500" aria-hidden="true">
       {album.title}

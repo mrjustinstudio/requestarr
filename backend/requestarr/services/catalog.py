@@ -359,10 +359,18 @@ def dat_key(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", t)
 
 
+# No game's name is longer; a longer one (from another app or a person) is
+# cut first, so the tag pattern below stays quick on any text.
+BARE_NAME_MAX = 300
+
+
 def _bare_key(name: str) -> str:
     """dat_key of a dat name without its tags: "Zelda no Densetsu (Japan)
     (Rev 1)" and "Zelda no Densetsu" match."""
-    return dat_key(re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", name))
+    # Reviewed: the name is cut to BARE_NAME_MAX characters first, so this
+    # pattern and dat_key's finish quickly on any text (test_odd_input.py).
+    # codeql[py/polynomial-redos]
+    return dat_key(re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", name[:BARE_NAME_MAX]))
 
 
 class AlreadyAsked(CatalogProblem):

@@ -20,6 +20,7 @@ import enum
 import json
 import re
 import typing
+from pathlib import Path
 
 import pytest
 from fastapi.routing import APIRoute, iter_route_contexts
@@ -28,7 +29,7 @@ from pydantic import BaseModel
 from requestarr.main import create_app
 from requestarr.textcheck import broken
 
-from .conftest import client_for, make_user
+from .conftest import ADMIN, client_for, make_user, sign_in
 
 HUGE = 10**20
 
@@ -334,3 +335,244 @@ def test_a_body_sent_in_pieces_is_checked_too(admin_client):
     r = admin_client.patch(url, content=pieces(b'{"display_name": ', b'"Pieces"}'), headers=hdr)
     assert r.status_code == 200, r.text
     assert admin_client.get(url).json()["display_name"] == "Pieces"
+
+
+@pytest.mark.parametrize(
+    "bad", ["(" * 200_000, "[" * 200_000, ", the" + " " * 200_000 + "x", "!@!." + "!." * 100_000]
+)
+def test_a_long_odd_game_name_is_matched_quickly(bad):
+    # Without the cap in _bare_key, 200,000 "(" took over two minutes.
+    import time
+
+    from requestarr.services.catalog import BARE_NAME_MAX, _bare_key
+
+    started = time.perf_counter()
+    _bare_key(bad)
+    assert time.perf_counter() - started < 1
+    assert _bare_key("Zelda no Densetsu (Japan) (Rev 1)") == _bare_key("Zelda no Densetsu")
+    assert BARE_NAME_MAX >= 255
+
+
+# The routes other apps call take an app key, not a sign-in, so the admin's
+# client above only ever gets 401 from them. These ask with a key, for a real
+# person, so the odd input reaches the code behind them.
+APP_ROUTES = sorted((m, p) for (m, p) in ROUTES if p.startswith("/api/service/"))
+
+
+def test_the_app_routes_are_all_here():
+    # A new one gets odd input here too: add it to the tests below.
+    assert set(APP_ROUTES) == {
+        ("GET", "/api/service/ping"),
+        ("GET", "/api/service/requests"),
+        ("POST", "/api/service/requests"),
+        ("DELETE", "/api/service/requests/{request_id}"),
+    }
+
+
+@pytest.fixture
+def app_caller(app, admin_client):
+    """A client with an app key, asking for a person who may use it, giving
+    back a fault as a 500 instead of raising."""
+    make_user(admin_client, "odd-asker", "odd asker password", must_change_password=False)
+    made = admin_client.post("/api/settings/apps", json={"name": "Odd input", "scope": "app"})
+    assert made.status_code == 201, made.text
+    with client_for(app) as c:
+        c.headers.update({"X-Api-Key": made.json()["key"], "X-Requestarr-User": "odd-asker"})
+        c._transport.raise_server_exceptions = False  # noqa: SLF001
+        yield c
+
+
+def _fine(r) -> bool:
+    # 502/503: Arcadarr isn't there (it isn't set up here).
+    return r.status_code < 500 or r.status_code in (502, 503)
+
+
+def test_the_app_key_and_person_work(app_caller):
+    # So the odd input below is judged by the code, not turned away at the door.
+    r = app_caller.get("/api/service/ping")
+    assert r.status_code == 200, r.text
+    assert r.json()["user"] == "odd-asker"
+    assert app_caller.get("/api/service/requests").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "who",
+    ["x" * 100_000, "   ", "odd-asker\t", "%00", "a\u00ffb", "ODD-ASKER", "odd-asker" + " " * 5000 + "z"],
+)
+def test_an_odd_person_name_never_500s(app_caller, who):
+    headers = {"X-Requestarr-User": who.encode("latin-1")}
+    for method, path in APP_ROUTES:
+        url = path.replace("{request_id}", "1")
+        body = {"kind": "game", "platform": "n64", "title": "Zelda"} if method == "POST" else None
+        r = app_caller.request(method, url, headers=headers, json=body)
+        assert _fine(r), (method, url, who[:20], r.status_code, r.text[:200])
+
+
+@pytest.mark.parametrize(
+    "query", ["limit=0", f"limit={HUGE}", "limit=abc", "kind=movie", "kind=", "limit=-1"]
+)
+def test_an_odd_list_query_never_500s(app_caller, query):
+    r = app_caller.get(f"/api/service/requests?{query}")
+    assert _fine(r), (query, r.status_code, r.text[:200])
+
+
+@pytest.mark.parametrize("request_id", [HUGE, 0, -1, 2**63, "abc"])
+def test_taking_back_an_odd_id_never_500s(app_caller, request_id):
+    r = app_caller.delete(f"/api/service/requests/{request_id}")
+    assert _fine(r), (request_id, r.status_code, r.text[:200])
+
+
+def test_an_odd_game_request_never_500s(app_caller):
+    model = _body_model(ROUTES["POST", "/api/service/requests"])
+    good = {"kind": "game", "platform": "n64", "title": "The Legend of Zelda: Ocarina of Time"}
+    bad = []
+
+    def send(what, **kwargs):
+        r = app_caller.post("/api/service/requests", **kwargs)
+        if not _fine(r):
+            bad.append(f"{what} gave {r.status_code}: {r.text[:120]}")
+
+    for name in model.model_fields:
+        send(f"{name}=null", json={**good, name: None})
+    for name in _text_fields(model):
+        send(f"{name}=long", json={**good, name: "a" * 100_000})
+        body = json.dumps({**good, name: "a\ud800b"})
+        send(f"{name}=broken", content=body, headers={"content-type": "application/json"})
+    send("names=11", json={**good, "names": ["x"] * 11})
+    send("names=long", json={**good, "names": ["(" * 512] * 10})
+    send("names=not a list", json={**good, "names": "Zelda"})
+    send("title=tags only", json={**good, "title": "(" * 512})
+    send("link=javascript", json={**good, "link": "javascript:alert(1)"})
+    send("platform=odd", json={**good, "platform": "../../etc"})
+    send("kind=movie", json={**good, "kind": "movie"})
+    send("empty body", json={})
+    send("a list", json=[good])
+    send("not JSON", content=b"{", headers={"content-type": "application/json"})
+    assert not bad, " ".join(bad)
+
+
+# The routes the Schemathesis scan leaves out (.github/workflows/quality.yml):
+# each could end or weaken the scan's own admin sign-in, or stop the copy.
+# They get their odd input here instead.
+LEFT_OUT = [
+    ("POST", "/api/auth/setup"),
+    ("POST", "/api/auth/login"),
+    ("POST", "/api/auth/logout"),
+    ("POST", "/api/auth/logout-everywhere"),
+    ("DELETE", "/api/auth/sign-ins/{sign_in_id}"),
+    ("POST", "/api/auth/password"),
+    ("POST", "/api/auth/media/{kind}"),
+    ("POST", "/api/auth/plex/check"),
+    ("POST", "/api/account/delete"),
+    ("POST", "/api/users/{user_id}/password"),
+    ("PATCH", "/api/users/{user_id}"),
+    ("DELETE", "/api/users/{user_id}"),
+    ("POST", "/api/system/restart"),
+    ("POST", "/api/system/shutdown"),
+    ("POST", "/api/settings/backups/{name}/restore"),
+    ("POST", "/api/settings/backups/upload"),
+]
+BY_NAME = {("PATCH", "/api/users/{user_id}"), ("DELETE", "/api/users/{user_id}")}
+WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "quality.yml"
+
+
+def _admin_scan() -> str:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    start = text.index("- name: Every route, signed in as the admin")
+    return text[start : text.index("- name:", start + 10)]
+
+
+@pytest.mark.skipif(not WORKFLOW.is_file(), reason="only in the repository")
+def test_the_scan_leaves_out_exactly_these():
+    scan = _admin_scan()
+    paths = set(re.findall(r"--exclude-path '?([^'\s]+)'?", scan))
+    names = set(re.findall(r"--exclude-name '([^']+)'", scan))
+    assert paths == {p for m, p in LEFT_OUT if (m, p) not in BY_NAME}
+    assert names == {f"{m} {p}" for m, p in BY_NAME}
+    # A path left out whole is left out for every method; each one is here.
+    for path in paths:
+        assert {(m, path) for m, p in ROUTES if p == path} <= set(LEFT_OUT), path
+    # The routes other apps call get their own pass, with an app key.
+    assert "--exclude-path-regex '^/api/service/'" in scan
+
+
+ODD_PARTS = [str(HUGE), "-1", "abc", "%00", "a" * 300, "..%2F..%2Fetc", "%ff", " "]
+
+
+@pytest.mark.parametrize(("method", "path"), LEFT_OUT, ids=[f"{m} {p}" for m, p in LEFT_OUT])
+def test_the_routes_the_scan_leaves_out_never_500(app, admin_client, monkeypatch, method, path):
+    from requestarr.login_throttle import LoginThrottle
+    from requestarr.services import lifecycle
+
+    # Restart and Shut down only note that they would stop; odd sign-ins
+    # mustn't lock the admin out of signing back in.
+    monkeypatch.setattr(lifecycle, "_stop", lambda: None)
+    monkeypatch.setattr(lifecycle, "_stopping", None)
+    app.state.login_throttle = LoginThrottle(max_per_client=100_000, max_total=100_000)
+    other = make_user(admin_client, "odd-target", "odd target password", must_change_password=False)
+    route = ROUTES[method, path]
+    model = _body_model(route)
+    good = _good_body(model) if model else {}
+    url = _fill(method, path, 1, {"user_id": other["id"], "sign_in_id": 1})
+    now = {"client": admin_client}
+    bad = []
+
+    def admin():
+        # A case that signed the admin out (or changed nothing) is fine:
+        # sign in again for the next one.
+        c = now["client"]
+        if (c.get("/api/auth/status").json().get("user") or {}).get("role") != "admin":
+            c = sign_in(app, ADMIN["username"], ADMIN["password"])
+            now["client"] = c
+        c._transport.raise_server_exceptions = False  # noqa: SLF001
+        return c
+
+    def send(what, target=url, **kwargs):
+        r = admin().request(method, target, **kwargs)
+        if r.status_code >= 500 and r.status_code not in (502, 503):
+            bad.append(f"{what} gave {r.status_code}: {r.text[:120]}")
+
+    if model:
+        for name in model.model_fields:
+            send(f"{name}=null", json={**good, name: None})
+            send(f"{name}=number", json={**good, name: 12345})
+        for name in _text_fields(model):
+            send(f"{name}=long", json={**good, name: "a" * 100_000})
+            body = json.dumps({**good, name: "a\ud800b"})
+            send(f"{name}=broken", content=body, headers={"content-type": "application/json"})
+        send("empty body", json={})
+    send("a list", json=[good])
+    send("not JSON", content=b"{", headers={"content-type": "application/json"})
+    send("long query", target=f"{url}?x={'a' * 10_000}")
+    send("odd bytes", content=b"\x00\xff" * 5000, headers={"content-type": "application/octet-stream"})
+    # One path part at a time made odd, the others as above.
+    for i, piece in enumerate(path.split("/")):
+        if not piece.startswith("{"):
+            continue
+        for odd in ODD_PARTS:
+            parts = url.split("/")
+            parts[i] = odd
+            send(f"{piece}={odd[:12]}", target="/".join(parts), json=good or None)
+    assert not bad, " ".join(bad)
+
+
+BODIES = sorted(
+    {(m, p) for (m, p), r in ROUTES.items() if m in ("POST", "PUT", "PATCH") and _body_model(r)},
+    key=lambda x: (x[1], x[0]),
+)
+
+
+@pytest.mark.parametrize(("method", "path"), BODIES, ids=[f"{m} {p}" for m, p in BODIES])
+def test_a_body_of_bytes_that_arent_text_never_500s(lenient, method, path):
+    # Not JSON, so FastAPI hands the bytes to its 422 answer, which used to
+    # read them as UTF-8 and fail.
+    r = lenient.request(
+        method,
+        _fill(method, path, 1),
+        content=b"\x00\xff\xfe" * 1000,
+        headers={"content-type": "application/octet-stream"},
+    )
+    assert r.status_code < 500 or r.status_code in (502, 503), (path, r.status_code, r.text[:200])
+    if r.status_code == 422 and isinstance(r.json()["detail"], list):
+        # Where and what didn't fit, never the input itself (main._plain_errors).
+        assert all(set(e) == {"type", "loc", "msg"} for e in r.json()["detail"])

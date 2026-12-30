@@ -15,7 +15,8 @@ from fastapi import FastAPI, Query
 from fastapi.responses import HTMLResponse
 
 # YouTube video ids are 11 letters, digits, - and _; a little room either way.
-VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
+# Matched whole (fullmatch): "$" alone would let a newline through at the end.
+VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{6,20}")
 PLAYER = "https://www.youtube-nocookie.com/embed/"
 
 CSP = (
@@ -44,11 +45,13 @@ PAGE = """<!doctype html>
 
 
 def page_for(video: str | None) -> tuple[str, int]:
-    if not video or not VIDEO_ID.match(video):
+    if not video or not VIDEO_ID.fullmatch(video):
         return PAGE.format(body="<p>That trailer can't be found.</p>"), 404
     src = f"{PLAYER}{video}?autoplay=1&playsinline=1&rel=0"
     body = (
-        f'<iframe src="{src}" title="Trailer" referrerpolicy="strict-origin-when-cross-origin" '
+        # credentialless: the page's embedder policy (main.py) blocks a frame
+        # that doesn't carry it, and YouTube's player doesn't send its own.
+        f'<iframe credentialless src="{src}" title="Trailer" referrerpolicy="strict-origin-when-cross-origin" '
         'allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>'
     )
     return PAGE.format(body=body), 200
@@ -62,6 +65,9 @@ def add_trailer_page(app: FastAPI) -> None:
         # what's missing): YouTube's player may load here, and YouTube is
         # told which site the player is on, as its player needs.
         return HTMLResponse(
+            # Reviewed: the only text from the address that reaches the page
+            # is a video id that fully matches VIDEO_ID (letters, digits, _, -).
+            # codeql[py/reflective-xss]
             html,
             status_code=status,
             headers={

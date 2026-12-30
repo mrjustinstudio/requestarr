@@ -537,6 +537,10 @@ function Release({ release }) {
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h3 className="font-medium">Requestarr {release.version}</h3>
         {release.published_at && <span className="text-sm text-zinc-400">{day(release.published_at)}</span>}
+        {/* Listed only while this server runs a beta itself. */}
+        {release.prerelease && (
+          <span className="rounded-full border border-zinc-600 px-2 py-0.5 text-xs font-medium text-zinc-300">{t('Beta')}</span>
+        )}
         {release.running && (
           <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-xs font-medium text-emerald-300">{t("You're on this one")}</span>
         )}

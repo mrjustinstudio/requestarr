@@ -72,6 +72,9 @@ def test_the_website_may_show_youtubes_player_and_nothing_else(app):
 
 
 def test_the_privacy_page_names_youtube(app):
+    # Reviewed: a test reading the privacy page's words, not a check on an
+    # address that decides anything.
+    # codeql[py/incomplete-url-substring-sanitization]
     assert "youtube-nocookie.com" in client_for(app).get("/privacy").text
 
 

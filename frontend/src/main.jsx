@@ -5,11 +5,13 @@ import { RouterProvider } from 'react-router/dom';
 import App from './App.jsx';
 import { Crashed } from './components/PageStates.jsx';
 import { BASE } from './base.js';
+import { coverFallback } from './pictures.js';
 import { followTheme } from './theme.js';
 import { setLanguage, startingLanguage } from './i18n.js';
 import './index.css';
 
 followTheme();
+coverFallback();
 
 // The words come in the last language used here (or the browser's) from
 // the first page; signing in switches to the profile's own.

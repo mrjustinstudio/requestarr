@@ -7,6 +7,7 @@ import FormatChoice from './FormatChoice.jsx';
 import { KindIcon } from './KindIcon.jsx';
 import { Spinner } from './Searching.jsx';
 import { t, tp } from '../i18n.js';
+import { imageSrc } from '../pictures.js';
 
 // A series a book search is about: how many books, where they stand in the
 // picked formats, and two ways to ask: all that's missing (it lists them and
@@ -22,7 +23,7 @@ function SeriesCard({ series, limit, busy, onRequest }) {
   return (
     <li aria-label={t('{name} series', { name: series.name })} className="card flex min-h-44 overflow-hidden border-amber-500/40 p-0">
       <Link to={path} tabIndex={-1} aria-hidden="true" className="relative w-28 shrink-0 bg-zinc-800 sm:w-32">
-        {cover && <img src={cover} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />}
+        {cover && <img src={imageSrc(cover)} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />}
       </Link>
       <div className="flex min-w-0 flex-1 flex-col gap-1 p-3 sm:p-4">
         <p className="text-xs font-semibold uppercase tracking-wide text-amber-400">{t('Series')}</p>

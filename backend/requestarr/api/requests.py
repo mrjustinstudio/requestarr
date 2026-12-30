@@ -368,6 +368,11 @@ def discover(
     if kind and kind not in user.kinds:
         # The role can't ask for these: no work for a row it wouldn't see.
         return {"ready": True, "rows": []}
+    # Reviewed: every error passed on here is one of Requestarr's own (ArrError,
+    # TmdbError, CatalogProblem, RequestProblem...), written in its own words with
+    # at most an error's class name or an app's own short message (arr._why);
+    # never a trace, and no httpx, database or file system error text.
+    # codeql[py/stack-trace-exposure]
     return followers.mark_rows(db, user, discover_rows(db, kind, row, regional.for_user(db, user)))
 
 
@@ -383,6 +388,11 @@ def title_page_by_tvdb(
         item = titles.title_by_tvdb(db, tvdb_id, regional.for_user(db, user))
     except titles.TitleProblem as e:
         raise HTTPException(status_code=e.status, detail=str(e)) from e
+    # Reviewed: every error passed on here is one of Requestarr's own (ArrError,
+    # TmdbError, CatalogProblem, RequestProblem...), written in its own words with
+    # at most an error's class name or an app's own short message (arr._why);
+    # never a trace, and no httpx, database or file system error text.
+    # codeql[py/stack-trace-exposure]
     return titles.add_4k(db, user, "tv", followers.mark(db, user, "tv", [item])[0])
 
 
@@ -423,6 +433,11 @@ def title_page(
     except titles.TitleProblem as e:
         raise HTTPException(status_code=e.status, detail=str(e)) from e
     item = freeing.add_to_title(db, user, kind, followers.mark(db, user, kind, [item])[0])
+    # Reviewed: every error passed on here is one of Requestarr's own (ArrError,
+    # TmdbError, CatalogProblem, RequestProblem...), written in its own words with
+    # at most an error's class name or an app's own short message (arr._why);
+    # never a trace, and no httpx, database or file system error text.
+    # codeql[py/stack-trace-exposure]
     return titles.add_4k(db, user, kind, item)
 
 
@@ -491,6 +506,11 @@ def person_page(
     first, each title marked available, partial, requested, none or
     unknown. Needs the TMDB key."""
     try:
+        # Reviewed: every error passed on here is one of Requestarr's own (ArrError,
+        # TmdbError, CatalogProblem, RequestProblem...), written in its own words with
+        # at most an error's class name or an app's own short message (arr._why);
+        # never a trace, and no httpx, database or file system error text.
+        # codeql[py/stack-trace-exposure]
         return people.person(db, user, person_id)
     except titles.TitleProblem as e:
         raise HTTPException(status_code=e.status, detail=str(e)) from e
@@ -623,6 +643,11 @@ def ask_better(
         req = better.ask(db, user, body.model_dump())
     except better.BetterProblem as e:
         raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+    # Reviewed: every error passed on here is one of Requestarr's own (ArrError,
+    # TmdbError, CatalogProblem, RequestProblem...), written in its own words with
+    # at most an error's class name or an app's own short message (arr._why);
+    # never a trace, and no httpx, database or file system error text.
+    # codeql[py/stack-trace-exposure]
     return _out(db, [req], user)[0]
 
 
@@ -856,6 +881,11 @@ def make_request(
         )
     except requesting.RequestProblem as e:
         raise _problem(e) from e
+    # Reviewed: every error passed on here is one of Requestarr's own (ArrError,
+    # TmdbError, CatalogProblem, RequestProblem...), written in its own words with
+    # at most an error's class name or an app's own short message (arr._why);
+    # never a trace, and no httpx, database or file system error text.
+    # codeql[py/stack-trace-exposure]
     return _out(db, [req], user)[0]
 
 
@@ -921,6 +951,11 @@ def ask_for_unlisted(
         req = unlisted.create(db, user, **body.model_dump())
     except requesting.RequestProblem as e:
         raise _problem(e) from e
+    # Reviewed: every error passed on here is one of Requestarr's own (ArrError,
+    # TmdbError, CatalogProblem, RequestProblem...), written in its own words with
+    # at most an error's class name or an app's own short message (arr._why);
+    # never a trace, and no httpx, database or file system error text.
+    # codeql[py/stack-trace-exposure]
     return _out(db, [req], user)[0]
 
 
@@ -934,6 +969,11 @@ def match(
         req = unlisted.match(db, _get(db, request_id), admin, body.provider, body.foreign_id)
     except requesting.RequestProblem as e:
         raise _problem(e) from e
+    # Reviewed: every error passed on here is one of Requestarr's own (ArrError,
+    # TmdbError, CatalogProblem, RequestProblem...), written in its own words with
+    # at most an error's class name or an app's own short message (arr._why);
+    # never a trace, and no httpx, database or file system error text.
+    # codeql[py/stack-trace-exposure]
     return _out(db, [req], admin)[0]
 
 
@@ -1026,6 +1066,11 @@ def approve(
         req = requesting.approve(db, _get(db, request_id), admin)
     except requesting.RequestProblem as e:
         raise _problem(e) from e
+    # Reviewed: every error passed on here is one of Requestarr's own (ArrError,
+    # TmdbError, CatalogProblem, RequestProblem...), written in its own words with
+    # at most an error's class name or an app's own short message (arr._why);
+    # never a trace, and no httpx, database or file system error text.
+    # codeql[py/stack-trace-exposure]
     return _out(db, [req], admin)[0]
 
 

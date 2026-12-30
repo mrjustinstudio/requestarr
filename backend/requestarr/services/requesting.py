@@ -418,7 +418,7 @@ def create(
             )
         try:
             seasons = along_plans.first_seasons(db, info)
-        except ValueError as e:
+        except along_plans.TooShort as e:
             raise RequestProblem(str(e), 422) from e
     title = info["title"]
     if kind == KIND_MOVIE:

@@ -96,6 +96,9 @@ def server_key(db: Session) -> ec.EllipticCurvePrivateKey:
         except ValueError:
             log.warning("The saved browser alert key was unreadable, so a new one was made")
             replaced = True
+    # Reviewed: web push requires P-256 (RFC 8292's VAPID keys and RFC 8291's
+    # message keys); browsers refuse any other curve.
+    # nosemgrep: python.cryptography.security.insufficient-ec-key-size.insufficient-ec-key-size
     key = ec.generate_private_key(ec.SECP256R1())
     raw = key.private_numbers().private_value.to_bytes(32, "big")
     for name, value in ((PRIVATE_KEY, b64u(raw)), (PUBLIC_KEY, b64u(_public_bytes(key)))):
@@ -246,6 +249,9 @@ def encrypt(
 ) -> bytes:
     """One aes128gcm record for one browser (RFC 8291). A fresh key pair
     and salt each time; tests pass the RFC's own."""
+    # Reviewed: RFC 8291 fixes the message key to P-256; browsers refuse any
+    # other curve.
+    # nosemgrep: python.cryptography.security.insufficient-ec-key-size.insufficient-ec-key-size
     as_private = as_private or ec.generate_private_key(ec.SECP256R1())
     salt = salt or os.urandom(16)
     as_public = _public_bytes(as_private)

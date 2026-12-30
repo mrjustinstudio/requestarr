@@ -2674,6 +2674,75 @@ describe('Export my data', () => {
   });
 });
 
+describe('My account while its cards load', () => {
+  // Lighthouse: nothing may move while the cards that load late come in, so
+  // the page is hidden until they've all answered, then shows them together.
+  it('shows the cards together once the late ones have answered', async () => {
+    const prefs = { email: null, email_alerts: false, email_events: [], choices: [], email_ready: false };
+    let answer;
+    const limits = new Promise((resolve) => {
+      answer = resolve;
+    });
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/account/alerts': prefs,
+      'GET /api/requests/limits': () => limits,
+    });
+    const { container } = renderAt('/account');
+    await screen.findByRole('heading', { level: 1, name: 'My account' });
+    const cards = () => container.querySelector('.grid[aria-busy]');
+    await waitFor(() => expect(cards()).toHaveAttribute('aria-busy', 'true'));
+    expect(cards()).toHaveClass('invisible');
+    answer(reply(200, []));
+    await waitFor(() => expect(cards()).toHaveAttribute('aria-busy', 'false'));
+    expect(cards()).not.toHaveClass('invisible');
+  });
+
+  it('goes to About (/account#about) only once the cards above it show', async () => {
+    let answer;
+    const limits = new Promise((resolve) => {
+      answer = resolve;
+    });
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/requests/limits': () => limits,
+    });
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll; // jsdom has none
+    const { container } = renderAt('/account#about');
+    await screen.findByRole('region', { name: 'About' });
+    const cards = () => container.querySelector('.grid[aria-busy]');
+    await waitFor(() => expect(cards()).toHaveAttribute('aria-busy', 'true'));
+    expect(scroll).not.toHaveBeenCalled();
+    answer(reply(200, []));
+    await waitFor(() => expect(scroll).toHaveBeenCalled());
+    expect(cards()).toHaveAttribute('aria-busy', 'false');
+  });
+
+  it("doesn't wait more than a few seconds for a slow card", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mockFetch({
+        'GET /api/auth/status': status(kid),
+        'GET /api/alerts/count': { unread: 0 },
+        'GET /api/requests/limits': () => new Promise(() => {}),
+      });
+      const { container } = renderAt('/account');
+      await screen.findByRole('heading', { level: 1, name: 'My account' });
+      const cards = () => container.querySelector('.grid[aria-busy]');
+      expect(cards()).toHaveAttribute('aria-busy', 'true');
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(cards()).toHaveAttribute('aria-busy', 'true');
+      await act(() => vi.advanceTimersByTimeAsync(1100));
+      expect(cards()).toHaveAttribute('aria-busy', 'false');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('Delete my account', () => {
   it('asks for the password, deletes and signs out', async () => {
     let deleted = false;
@@ -2764,6 +2833,7 @@ describe('Title and people pages', () => {
     const player = within(dialog).getByTitle('Trailer: The Matrix');
     expect(player).toHaveAttribute('src', 'https://www.youtube-nocookie.com/embed/vKQi3bBA1y8?autoplay=1&rel=0');
     expect(player).toHaveAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+    expect(player).toHaveAttribute('credentialless');
     expect(within(dialog).getByRole('link', { name: 'Play on YouTube' })).toHaveAttribute('href', 'https://www.youtube.com/watch?v=vKQi3bBA1y8');
     expect(within(dialog).getByRole('button', { name: 'Close' })).toHaveFocus();
     await user.keyboard('{Escape}');
@@ -2937,6 +3007,14 @@ describe('trailerKey', () => {
     expect(trailerKey('https://www.youtube.com/watch?v=abc')).toBeNull();
     expect(trailerKey('not an address')).toBeNull();
     expect(trailerKey(null)).toBeNull();
+  });
+
+  it('shows the player only where the page\'s embedder policy lets it load', async () => {
+    const { canEmbed } = await import('./trailer.js');
+    const frame = (withMark) => ({ prototype: withMark ? { credentialless: false } : {} });
+    expect(canEmbed({ crossOriginIsolated: false, HTMLIFrameElement: frame(false) })).toBe(true);
+    expect(canEmbed({ crossOriginIsolated: true, HTMLIFrameElement: frame(true) })).toBe(true);
+    expect(canEmbed({ crossOriginIsolated: true, HTMLIFrameElement: frame(false) })).toBe(false);
   });
 });
 
@@ -3811,6 +3889,23 @@ describe('System', () => {
     expect(await screen.findByText('Checked for new versions.')).toBeInTheDocument();
     await user.click(within(updates).getByLabelText('Look for new versions once a day'));
     await waitFor(() => expect(bodyOf(fetchMock, 'PUT', '/api/system/update')).toEqual({ on: false }));
+  });
+
+  it('Updates marks a beta, which a server on a beta is offered', async () => {
+    const beta = { version: '1.1.0-beta.1', url: 'https://github.com/mrjustinstudio/requestarr/releases/tag/v1.1.0-beta.1',
+      published_at: '2027-01-09T12:00:00Z', running: false, newer: true, prerelease: true, notes: '' };
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/system/update': INFO.update,
+      'GET /api/system/updates': { ...UPDATES, releases: [beta, ...UPDATES.releases] },
+    });
+    renderAt('/system/updates');
+    const versions = await screen.findByRole('region', { name: 'Versions' });
+    const [newest, full] = within(versions).getAllByRole('listitem').filter((li) => li.parentElement.getAttribute('aria-label') === 'Versions');
+    expect(within(newest).getByRole('heading', { name: 'Requestarr 1.1.0-beta.1' })).toBeInTheDocument();
+    expect(within(newest).getByText('Beta')).toBeInTheDocument();
+    expect(within(newest).getByText('New')).toBeInTheDocument();
+    expect(within(full).queryByText('Beta')).not.toBeInTheDocument();
   });
 
   it('Events says what happened in words, by area, and pages back', async () => {

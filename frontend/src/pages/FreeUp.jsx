@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { bytes } from '../freeUp.js';
 import { whenText } from '../dates.js';
 import { t } from '../i18n.js';
+import { imageSrc } from '../pictures.js';
 
 // Ready to free up (admins): what people said is no longer needed, and
 // suggestions. Freeing one up has Radarr or Sonarr stop looking for it and
@@ -43,7 +44,7 @@ function Entry({ entry, busy, onDecide }) {
     <li className="border-t border-zinc-800 py-3 first:border-t-0">
       <div className="grid grid-cols-[3rem_minmax(0,1fr)] gap-3 sm:grid-cols-[3rem_minmax(0,1fr)_auto]">
         {entry.poster ? (
-          <img src={entry.poster} alt="" className="w-12 rounded" loading="lazy" />
+          <img src={imageSrc(entry.poster)} alt="" className="w-12 rounded" loading="lazy" />
         ) : (
           <div className="aspect-[2/3] w-12 rounded bg-zinc-800" aria-hidden="true" />
         )}

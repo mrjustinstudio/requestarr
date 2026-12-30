@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
@@ -22,6 +23,7 @@ from .api import alerts as alerts_api
 from .api import apps as apps_api
 from .api import auth as auth_api
 from .api import backups as backups_api
+from .api import covers as covers_api
 from .api import freeups as freeups_api
 from .api import hooks as hooks_api
 from .api import media as media_api
@@ -256,6 +258,15 @@ def create_app() -> FastAPI:
         h.setdefault("Content-Security-Policy", CSP)
         h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
         h.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+        # Keeps other sites' content out of this page's process (Spectre).
+        # "credentialless", not "require-corp": YouTube's trailer player only
+        # reports this policy, it doesn't send it, so a page that requires it
+        # can't show the player. The player's frame carries the credentialless
+        # attribute, which browsers that have it accept (TrailerDialog.jsx,
+        # trailer.py); in others the pop-up offers Play on YouTube instead.
+        h.setdefault("Cross-Origin-Embedder-Policy", "credentialless")
+        # Nothing of Requestarr's is loaded by other sites' pages.
+        h.setdefault("Cross-Origin-Resource-Policy", "same-origin")
         if request.url.scheme == "https":
             h.setdefault("Strict-Transport-Security", "max-age=31536000")
         if route_path(request).startswith("/api/"):
@@ -265,6 +276,7 @@ def create_app() -> FastAPI:
     for module in (
         auth_api,
         backups_api,
+        covers_api,
         users_api,
         requests_api,
         freeups_api,
@@ -296,15 +308,22 @@ def create_app() -> FastAPI:
             return JSONResponse({"detail": words.tr("That number is too big.")}, status_code=422)
         raise exc
 
+    @app.exception_handler(RequestValidationError)
+    async def unfit(request: Request, exc: RequestValidationError):
+        """FastAPI's own 422 answer, the same shape, but only where and what
+        didn't fit: loc, msg and type (see _plain_errors). For a body with a
+        broken character (textcheck.py), which the checks turn down as text
+        that isn't Unicode, the plain words broken_text gives instead."""
+        if getattr(request.state, "broken_text", False):
+            return _broken_text_answer()
+        return JSONResponse({"detail": _plain_errors(exc.errors())}, status_code=422)
+
     @app.exception_handler(UnicodeEncodeError)
     async def broken_text(request: Request, exc: UnicodeEncodeError):
         """Text with a broken character (textcheck.py) can't be saved: 422.
         Any other UnicodeEncodeError is a fault, so it stays a 500."""
         if getattr(request.state, "broken_text", False):
-            return JSONResponse(
-                {"detail": words.tr("The text has a broken character in it. Nothing was saved.")},
-                status_code=422,
-            )
+            return _broken_text_answer()
         raise exc
 
     add_privacy_page(app)
@@ -388,11 +407,44 @@ def route_path(request: Request) -> str:
 
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 CSP = (
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; "
+    # Pictures from other sites (TMDB, MusicBrainz, Bindarr...) come through
+    # Requestarr (/api/covers), so pages load pictures from here only.
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
     "connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
     # Trailers play in YouTube's privacy-enhanced player, in a pop-up.
     "frame-src https://www.youtube-nocookie.com; form-action 'self'"
 )
+
+
+def _broken_text_answer() -> JSONResponse:
+    return JSONResponse(
+        {"detail": words.tr("The text has a broken character in it. Nothing was saved.")}, status_code=422
+    )
+
+
+# At most this many in one 422: a list of a million wrong items is one mistake.
+MAX_ERRORS = 50
+
+
+def _plain_errors(errors) -> list[dict]:
+    """Each error's loc, msg and type, and nothing else.
+
+    FastAPI's own 422 also repeats the input it turned down, and its ctx.
+    That couldn't always be written, so it was a 500 on every route that
+    takes a body: bytes that aren't text (sent as anything but JSON), NaN,
+    Infinity and 1e999 (JSON has neither), and input nested deep enough
+    that writing it passes Python's recursion limit (50,000 "[" on Python
+    3.15). It also sent typed passwords back. No page, phone screen or other
+    app reads input or ctx, and the API description has both as optional.
+    """
+    plain = []
+    for error in errors[:MAX_ERRORS]:
+        loc = [
+            part if isinstance(part, int | str) and not isinstance(part, bool) else str(part)
+            for part in error.get("loc", ())
+        ]
+        plain.append({"type": str(error.get("type", "")), "loc": loc, "msg": str(error.get("msg", ""))})
+    return plain
 
 
 def from_this_site(request: Request) -> bool:
@@ -445,9 +497,20 @@ def _mount_web_ui(app: FastAPI) -> None:
     def web_ui(path: str):
         if path == "api" or path.startswith("api/"):
             raise HTTPException(status_code=404, detail="Not found")
+        # A NUL can't be in a file's name, and resolve() would fail on it.
+        if "\0" in path:
+            raise HTTPException(status_code=404, detail="Not found")
         if path and path != "index.html":
+            # Reviewed: the address is turned into a path here, and that path
+            # is used only when it's a file inside the built website's folder
+            # (root in candidate.parents, the next line).
+            # codeql[py/path-injection]
             candidate = (STATIC_DIR / path).resolve()
+            # Reviewed: this line is the check; nothing is read before it.
+            # codeql[py/path-injection]
             if candidate.is_file() and root in candidate.parents:
+                # Reviewed: a file inside the website's folder, checked above.
+                # codeql[py/path-injection]
                 return FileResponse(candidate)
         # Always asked for again, so a new version's files are found.
         return HTMLResponse(index_html(index, base), headers={"Cache-Control": "no-cache"})

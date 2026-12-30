@@ -79,6 +79,28 @@ def test_at_the_root_by_default(built):
         assert c.get("/requestarr/api/auth/status").headers["content-type"].startswith("text/html")
 
 
+@pytest.mark.parametrize("odd", ["/a%00b", "/%00", "/favicon.svg%00", "/assets%00/x"])
+def test_an_address_with_a_nul_is_not_found(built, odd):
+    # A NUL can't be in a file's name; looking one up mustn't be a 500.
+    with client_for(create_app()) as c:
+        r = c.get(odd)
+    assert r.status_code == 404
+    assert '<div id="root">' not in r.text
+
+
+def test_only_the_websites_own_files_are_served(built):
+    (built.parent / "secret.txt").write_text("not for the web", encoding="utf-8")
+    with client_for(create_app()) as c:
+        for path in (
+            "/../secret.txt",
+            "/%2e%2e/secret.txt",
+            "/assets/%2e%2e/%2e%2e/secret.txt",
+            "/..%2fsecret.txt",
+        ):
+            r = c.get(path)
+            assert "not for the web" not in r.text, path
+
+
 def test_everything_moves_under_the_base(under):
     page = under.get("/requestarr/")
     assert page.status_code == 200

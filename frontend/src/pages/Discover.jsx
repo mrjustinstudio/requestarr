@@ -13,6 +13,7 @@ import { albumState } from '../music.js';
 import { liveCard, liveIds, useLive } from '../badges.js';
 import { NOTHING_SET_UP, tvBody, useReadyKinds } from '../setUp.js';
 import { N, labels, t } from '../i18n.js';
+import { imageSrc } from '../pictures.js';
 
 const KINDS = [
   ['movie', N('Movies')],
@@ -31,7 +32,7 @@ function Poster({ src, title, kind, badge }) {
   return (
     <div className="relative">
       {src ? (
-        <img src={src} alt="" loading="lazy" className="aspect-[2/3] w-full rounded-sm object-cover" />
+        <img src={imageSrc(src)} alt="" loading="lazy" className="aspect-[2/3] w-full rounded-sm object-cover" />
       ) : (
         <div className="flex aspect-[2/3] w-full items-center justify-center rounded-sm bg-zinc-800 p-2 text-center text-xs text-zinc-500" aria-hidden="true">
           {title}

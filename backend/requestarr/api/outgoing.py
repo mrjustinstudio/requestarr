@@ -213,6 +213,11 @@ def test_typed(
     try:
         outgoing.test(db, t, link, record=False)
     except outgoing.TargetProblem as e:
+        # Reviewed: a TargetProblem's text is Requestarr's own words, an error's
+        # class name, the JSON reader's short reason or up to 160 characters of
+        # the alert service's own answer (outgoing.deliver, personal.py); never a
+        # trace, and no httpx, database or file system error text.
+        # codeql[py/stack-trace-exposure]
         return {"ok": False, "detail": str(e)}
     return {"ok": True, "detail": tr("Sent. Look in {name}.", name=name)}
 
@@ -227,5 +232,12 @@ def test_target(
     try:
         outgoing.test(db, t, link)
     except outgoing.TargetProblem as e:
+        # Reviewed: a TargetProblem's text is Requestarr's own words, an error's
+        # class name, the JSON reader's short reason or up to 160 characters of
+        # the alert service's own answer (outgoing.deliver, personal.py); never a
+        # trace, and no httpx, database or file system error text.
+        # codeql[py/stack-trace-exposure]
         return {"ok": False, "detail": str(e), "target": outgoing.out(t)}
+    # Reviewed: the target's last_error is a TargetProblem's text, as above.
+    # codeql[py/stack-trace-exposure]
     return {"ok": True, "detail": tr("Sent. Look in {name}.", name=t.name), "target": outgoing.out(t)}

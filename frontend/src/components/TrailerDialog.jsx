@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
-import { trailerKey } from '../trailer.js';
+import { canEmbed, trailerKey } from '../trailer.js';
 import { t } from '../i18n.js';
 
 // A trailer in a pop-up: YouTube's privacy-enhanced player, Play on YouTube
 // and Close. Esc, Close or a click outside closes it, and focus goes back to
 // the button that opened it.
 export default function TrailerDialog({ title, url, onClose }) {
-  const key = trailerKey(url);
+  const key = canEmbed() ? trailerKey(url) : null;
   const closeButton = useRef(null);
   const close = useRef(onClose);
   useLayoutEffect(() => {
@@ -49,7 +49,9 @@ export default function TrailerDialog({ title, url, onClose }) {
         </div>
         {key ? (
           <div className="aspect-video w-full overflow-hidden rounded-lg bg-black">
+            {/* credentialless: the page's embedder policy needs it (canEmbed). */}
             <iframe
+              credentialless
               className="h-full w-full"
               src={`https://www.youtube-nocookie.com/embed/${key}?autoplay=1&rel=0`}
               title={t('Trailer: {title}', { title })}

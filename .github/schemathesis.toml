@@ -8,3 +8,9 @@
 # Every other 5xx (500, 504...) is still a failure.
 [checks.not_a_server_error]
 expected-statuses = ["2xx", "3xx", "4xx", "502", "503"]
+
+# A route that only ever answered 401 or 403 was never really tried: the
+# run's own sign-in or key stopped working partway, or the route needs
+# something the run doesn't send. Fail rather than pass quietly.
+[warnings]
+fail-on = ["missing_auth"]

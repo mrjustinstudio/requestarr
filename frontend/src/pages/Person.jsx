@@ -12,6 +12,7 @@ import { knownForWords } from '../people.js';
 import { N, labels, t } from '../i18n.js';
 import { dateText } from '../dates.js';
 import { PageFailed, TitleLoading } from '../components/PageStates.jsx';
+import { imageSrc } from '../pictures.js';
 
 // The credit a Wikimedia Commons photo needs: who took it, its licence.
 function PhotoCredit({ credit }) {
@@ -99,7 +100,7 @@ function Credit({ item: raw, heard, busy, onRequest }) {
     <li className="flex min-w-0 flex-col gap-1">
       <Link to={to} className="group relative block">
         {item.poster ? (
-          <img src={item.poster} alt="" loading="lazy" className="aspect-[2/3] w-full rounded-sm object-cover" />
+          <img src={imageSrc(item.poster)} alt="" loading="lazy" className="aspect-[2/3] w-full rounded-sm object-cover" />
         ) : (
           <div className="flex aspect-[2/3] w-full items-center justify-center rounded-sm bg-zinc-800 p-2 text-center text-xs text-zinc-500" aria-hidden="true">
             {item.title}

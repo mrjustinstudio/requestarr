@@ -1,5 +1,6 @@
 import { filmLook, initials } from '../people.js';
 import { t } from '../i18n.js';
+import { imageSrc } from '../pictures.js';
 
 // A small badge in a photo's corner saying where it came from.
 function SourceBadge({ from }) {
@@ -28,7 +29,7 @@ function SourceBadge({ from }) {
 }
 
 const HOLES = (fill) =>
-  `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='13'%3E%3Crect x='3.5' y='3.5' width='7' height='6' rx='1.5' fill='${fill.replace('#', '%23')}'/%3E%3C/svg%3E")`;
+  `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='13'%3E%3Crect x='3.5' y='3.5' width='7' height='6' rx='1.5' fill='${fill.replaceAll('#', '%23')}'/%3E%3C/svg%3E")`;
 
 // Nobody has a photo of them: a strip of film with their initials, in a
 // colour that stays theirs everywhere.
@@ -55,7 +56,7 @@ export default function CastPhoto({ person, badges, className = 'aspect-[3/4] w-
   if (!person.photo) return <FilmStrip id={person.id} name={person.name} className={className} />;
   return (
     <div className={`relative ${className}`}>
-      <img src={person.photo} alt="" loading="lazy" className="h-full w-full rounded-md object-cover" />
+      <img src={imageSrc(person.photo)} alt="" loading="lazy" className="h-full w-full rounded-md object-cover" />
       {badges && <SourceBadge from={person.photo_from} />}
     </div>
   );

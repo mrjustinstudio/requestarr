@@ -5,12 +5,14 @@ A scan that stopped the copy (Restart, which Docker's restart policy brings
 back) or ended the admin's sign-in would otherwise pass while every later
 answer was an error or a 401, so little was really scanned.
 
-    python3 still_admin.py <scan's name> [--warn]
+    python3 still_admin.py <scan's name> [--warn] [--app-key]
 
 Waits up to 90 seconds for the copy to answer. Down: always a failure.
 Signed out or no longer an admin: a failure, or with --warn a warning in
 the log and the job's summary (ZAP's crawler clicks Sign out, and its
 packaged scan has no way to keep it off one button yet; see quality.yml).
+With --app-key, the ci-app key (REQUESTARR_APP_KEY) must still be taken
+too, so a scan of the routes other apps call didn't just get 401s.
 Needs REQUESTARR_URL and REQUESTARR_ADMIN_COOKIE. Standard library only.
 """
 
@@ -27,10 +29,12 @@ import urllib.request
 BASE = os.environ["REQUESTARR_URL"].rstrip("/")
 
 
-def ask(path: str, cookie: str | None = None):
+def ask(path: str, cookie: str | None = None, key: str | None = None):
     req = urllib.request.Request(BASE + path)
     if cookie:
         req.add_header("Cookie", f"requestarr_session={cookie}")
+    if key:
+        req.add_header("X-Api-Key", key)
     with urllib.request.urlopen(req, timeout=10) as r:
         return json.load(r)
 
@@ -47,6 +51,16 @@ def main() -> int:
     else:
         print(f"::error::After {scan}, the copy no longer answers")
         return 1
+
+    if "--app-key" in sys.argv[2:]:
+        try:
+            ok = ask("/api/service/ping", key=os.environ["REQUESTARR_APP_KEY"]).get("ok")
+        except urllib.error.HTTPError as e:
+            ok = f"answered {e.code}"
+        if ok is not True:
+            print(f"::error::After {scan}, the ci-app key no longer works ({ok})")
+            return 1
+        print(f"After {scan}: the ci-app key still works")
 
     user = ask("/api/auth/status", os.environ["REQUESTARR_ADMIN_COOKIE"]).get("user")
     if user and user.get("role") == "admin":

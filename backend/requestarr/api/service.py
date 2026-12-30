@@ -358,9 +358,19 @@ def ask(
             db, user, platform=body.platform, title=body.title, names=body.names, source=app.name, link=link
         )
     except requesting.Duplicate as e:
+        # Reviewed: every error passed on here is one of Requestarr's own (ArrError,
+        # TmdbError, CatalogProblem, RequestProblem...), written in its own words with
+        # at most an error's class name or an app's own short message (arr._why);
+        # never a trace, and no httpx, database or file system error text.
+        # codeql[py/stack-trace-exposure]
         return JSONResponse(status_code=409, content={"detail": str(e), "request": _seen_by(e.request, user)})
     except requesting.RequestProblem as e:
         if e.status_code == 409:
+            # Reviewed: every error passed on here is one of Requestarr's own (ArrError,
+            # TmdbError, CatalogProblem, RequestProblem...), written in its own words with
+            # at most an error's class name or an app's own short message (arr._why);
+            # never a trace, and no httpx, database or file system error text.
+            # codeql[py/stack-trace-exposure]
             return JSONResponse(status_code=409, content={"detail": str(e), "request": None})
         raise HTTPException(status_code=e.status_code, detail=str(e)) from e
     db.refresh(req)

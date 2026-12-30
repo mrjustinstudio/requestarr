@@ -1,11 +1,14 @@
-"""Make the throwaway copy's two accounts through its own API, the way a person
-would: the first admin on the setup route, then a plain member the admin adds.
+"""Make the throwaway copy's two accounts and an app key through its own API,
+the way a person would: the first admin on the setup route, then a plain
+member the admin adds, then an app key the admin makes in Settings, Apps (for
+the routes other apps call, /api/service/).
 
     python3 .github/scripts/ci_people.py
 
-Passwords are random for each run and never printed: GitHub hides them in the
-log (::add-mask::) before they're written to $GITHUB_ENV for later steps, as
-REQUESTARR_ADMIN_COOKIE and REQUESTARR_MEMBER_COOKIE. Only the Python standard
+Passwords are random for each run and never printed: GitHub hides them, the
+cookies and the key in the log (::add-mask::) before they're written to
+$GITHUB_ENV for later steps, as REQUESTARR_ADMIN_COOKIE,
+REQUESTARR_MEMBER_COOKIE and REQUESTARR_APP_KEY. Only the Python standard
 library, so nothing is installed.
 """
 
@@ -67,14 +70,21 @@ def main() -> None:
     )
     member = Client()
     member.must("POST", "/api/auth/login", {"username": "ci-member", "password": member_pw})
+    app_key = admin.must("POST", "/api/settings/apps", {"name": "ci-app", "scope": "app"}).get("key")
+    if not app_key:
+        sys.exit("No app key came back")
 
-    cookies = {"REQUESTARR_ADMIN_COOKIE": admin.cookie(), "REQUESTARR_MEMBER_COOKIE": member.cookie()}
-    for value in cookies.values():
+    made = {
+        "REQUESTARR_ADMIN_COOKIE": admin.cookie(),
+        "REQUESTARR_MEMBER_COOKIE": member.cookie(),
+        "REQUESTARR_APP_KEY": app_key,
+    }
+    for value in made.values():
         print(f"::add-mask::{value}")
     with open(os.environ.get("GITHUB_ENV", os.devnull), "a", encoding="utf-8") as f:
-        for name, value in cookies.items():
+        for name, value in made.items():
             f.write(f"{name}={value}\n")
-    print("Made ci-admin and ci-member")
+    print("Made ci-admin, ci-member and the ci-app key")
 
 
 if __name__ == "__main__":

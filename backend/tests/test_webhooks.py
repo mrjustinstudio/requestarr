@@ -278,7 +278,8 @@ def test_a_saved_token_never_follows_a_new_address(ready, fakes, web, kind, url,
     r = ready.patch(f"/api/settings/webhooks/{t['id']}", json={"url": moved, "secret": secret + "2"})
     assert r.status_code == 200, r.text
     ready.post(f"/api/settings/webhooks/{t['id']}/test")
-    assert str(web.sent[-1].url).startswith("https://elsewhere.example.test")
+    sent = web.sent[-1].url
+    assert (sent.scheme, sent.host) == ("https", "elsewhere.example.test")
 
 
 def test_a_telegram_chat_change_keeps_the_bot_token(ready, fakes, web):

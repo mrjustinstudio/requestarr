@@ -24,7 +24,7 @@ const said = (v) => String(v).replace(/\.$/, '');
 
 // Your own alerts: always on the Alerts page, and by email, on your phone
 // or in this browser too if you turn them on, for the ones you pick.
-function AlertChoices() {
+function AlertChoices({ onLoaded }) {
   const [prefs, setPrefs] = useState(null);
   const [email, setEmail] = useState('');
   const [emailOn, setEmailOn] = useState(false);
@@ -47,9 +47,10 @@ function AlertChoices() {
   useEffect(() => {
     api('/account/alerts')
       .then(show)
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err.message))
+      .finally(() => onLoaded?.('alerts'));
     if (canAlert) browserIsOn().then(setBrowserOn).catch(() => setBrowserOn(false));
-  }, [canAlert]);
+  }, [canAlert, onLoaded]);
 
   const toggle = (event) => (e) =>
     setPicked(e.target.checked ? [...picked, event] : picked.filter((x) => x !== event));
@@ -194,7 +195,7 @@ function AlertChoices() {
 // The language TMDB's titles and descriptions come in, and the country
 // Discover's Popular rows and Where to watch follow; empty follows the
 // server's (Settings, TMDB).
-function LanguageAndCountry({ onChanged }) {
+function LanguageAndCountry({ onChanged, onLoaded }) {
   const [data, setData] = useState(null);
   const [language, setLanguage] = useState('');
   const [region, setRegion] = useState('');
@@ -209,8 +210,9 @@ function LanguageAndCountry({ onChanged }) {
         setLanguage(d.language || '');
         setRegion(d.region || '');
       })
-      .catch(() => {});
-  }, []);
+      .catch(() => {})
+      .finally(() => onLoaded?.('place'));
+  }, [onLoaded]);
 
   if (!data) return null;
   const save = async (e) => {
@@ -275,7 +277,7 @@ const CHANNEL_FIELDS = {
   discord: { address: N('Your Discord user ID'), placeholder: '123456789012345678' },
 };
 
-function OwnChannels() {
+function OwnChannels({ onLoaded }) {
   const ask = useConfirm();
   const [data, setData] = useState(null);
   const [form, setForm] = useState(null);
@@ -286,8 +288,9 @@ function OwnChannels() {
   useEffect(() => {
     api('/account/alerts')
       .then((d) => setData({ ...d, channels: d.channels || [], channel_kinds: d.channel_kinds || [] }))
-      .catch(() => {});
-  }, []);
+      .catch(() => {})
+      .finally(() => onLoaded?.('channels'));
+  }, [onLoaded]);
 
   if (!data || (data.channel_kinds.length === 0 && data.channels.length === 0)) return null;
   const kinds = data.channel_kinds;
@@ -516,7 +519,7 @@ function ProfilePicture({ user, onChanged }) {
 // Plex, Jellyfin and Emby accounts that sign in to this profile: link one
 // (Plex on plex.tv's page; Jellyfin and Emby by signing in to them once) or
 // unlink it. Hidden when the server has none set up and none is linked.
-function MediaAccounts({ user }) {
+function MediaAccounts({ user, onLoaded }) {
   const [mine, setMine] = useState(null);
   const [linking, setLinking] = useState(null);
   const [username, setUsername] = useState('');
@@ -533,8 +536,9 @@ function MediaAccounts({ user }) {
   useEffect(() => {
     api('/account/media')
       .then(setMine)
-      .catch((err) => setError(err.message));
-  }, []);
+      .catch((err) => setError(err.message))
+      .finally(() => onLoaded?.('media'));
+  }, [onLoaded]);
 
   if (!mine) return error ? <p role="alert" className="text-sm text-red-400">{error}</p> : null;
   if (!mine.links.length && !mine.available.length) return null;
@@ -718,17 +722,18 @@ function DeleteProfile({ onDeleted, hasPassword = true }) {
 }
 
 // What's left of each request limit (it used to be on the first page).
-function MyLimits() {
+function MyLimits({ onLoaded }) {
   const [limits, setLimits] = useState(null);
   useEffect(() => {
     let live = true;
     api('/requests/limits')
       .then((rows) => live && setLimits(rows))
-      .catch(() => live && setLimits(null));
+      .catch(() => live && setLimits(null))
+      .finally(() => onLoaded?.('limits'));
     return () => {
       live = false;
     };
-  }, []);
+  }, [onLoaded]);
   if (!limits || limits.length === 0) return null;
   return (
     <div className="card max-w-xl">
@@ -778,12 +783,13 @@ function Appearance() {
 // Where things come from. TMDB's terms want its logo and its notice, word
 // for word, in an About or Credits section: this is it. The "i" next to
 // TMDB's logo elsewhere links here (/account#about).
-function About() {
+function About({ waiting }) {
   const { hash } = useLocation();
   const card = useRef(null);
+  // Only once the cards above it show: before then it would move down.
   useEffect(() => {
-    if (hash === '#about' && card.current) card.current.scrollIntoView({ block: 'start' });
-  }, [hash]);
+    if (!waiting && hash === '#about' && card.current) card.current.scrollIntoView({ block: 'start' });
+  }, [hash, waiting]);
   return (
     <section id="about" ref={card} aria-labelledby="about-title" className="card max-w-xl scroll-mt-20 space-y-3 text-sm text-zinc-400">
       <h2 id="about-title" className="text-lg font-medium text-zinc-100">{t('About')}</h2>
@@ -816,33 +822,67 @@ function About() {
   );
 }
 
+// The cards that load their own data. The page's cards show once they have
+// all answered (or after LATE_WAIT), so nothing moves while one comes in or
+// turns out to have nothing to show; until then the page is hidden (each
+// card that has its data already keeps its place) and loading lines show
+// on top.
+const LATE = ['alerts', 'place', 'channels', 'media', 'limits', 'signins'];
+const LATE_WAIT = 4000;
+function useLateCards() {
+  const [waiting, setWaiting] = useState(() => new Set(LATE));
+  const loaded = useCallback(
+    (name) =>
+      setWaiting((now) => {
+        if (!now.has(name)) return now;
+        const next = new Set(now);
+        next.delete(name);
+        return next;
+      }),
+    [],
+  );
+  useEffect(() => {
+    const stop = setTimeout(() => setWaiting(new Set()), LATE_WAIT);
+    return () => clearTimeout(stop);
+  }, []);
+  return [waiting.size > 0, loaded];
+}
+
 export default function Account({ user, onChanged, onPasswordChanged, onDeleted, onSignedOut }) {
+  const [waiting, loaded] = useLateCards();
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-semibold leading-tight">{t('My account')}</h1>
-      <div className="grid items-start gap-6 xl:grid-cols-2">
-        <ProfilePicture user={user} onChanged={onChanged} />
-        <Appearance />
-        <MyLimits />
-        <div className="card max-w-sm">
-          <h2 className="mb-4 text-lg font-medium">
-            {user.has_password ? t('Change my password') : t('Choose a Requestarr password')}
-          </h2>
-          {!user.has_password && (
-            <p className="mb-3 text-sm text-zinc-400">
-              {t('You sign in with a media server. A password lets you sign in without it too.')}
-            </p>
-          )}
-          <ChangePassword onDone={onPasswordChanged} hasPassword={user.has_password} />
+      <div className="relative">
+        {waiting && (
+          <div className="absolute inset-x-0 top-0">
+            <LoadingLines />
+          </div>
+        )}
+        <div aria-busy={waiting} className={`grid items-start gap-6 xl:grid-cols-2${waiting ? ' invisible' : ''}`}>
+          <ProfilePicture user={user} onChanged={onChanged} />
+          <Appearance />
+          <MyLimits onLoaded={loaded} />
+          <div className="card max-w-sm">
+            <h2 className="mb-4 text-lg font-medium">
+              {user.has_password ? t('Change my password') : t('Choose a Requestarr password')}
+            </h2>
+            {!user.has_password && (
+              <p className="mb-3 text-sm text-zinc-400">
+                {t('You sign in with a media server. A password lets you sign in without it too.')}
+              </p>
+            )}
+            <ChangePassword onDone={onPasswordChanged} hasPassword={user.has_password} />
+          </div>
+          <MediaAccounts user={user} onLoaded={loaded} />
+          <SignIns onSignedOut={onSignedOut || onDeleted} onLoaded={loaded} />
+          <LanguageAndCountry onChanged={onChanged} onLoaded={loaded} />
+          <AlertChoices onLoaded={loaded} />
+          <OwnChannels onLoaded={loaded} />
+          <About waiting={waiting} />
+          <MyData />
+          <DeleteProfile onDeleted={onDeleted} hasPassword={user.has_password} />
         </div>
-        <MediaAccounts user={user} />
-        <SignIns onSignedOut={onSignedOut || onDeleted} />
-        <LanguageAndCountry onChanged={onChanged} />
-        <AlertChoices />
-        <OwnChannels />
-        <About />
-        <MyData />
-        <DeleteProfile onDeleted={onDeleted} hasPassword={user.has_password} />
       </div>
     </div>
   );

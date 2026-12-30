@@ -15,8 +15,9 @@
 #    else can reach this copy.
 # 4. Writes the full API description, every route marked by who may use it
 #    (full_openapi.py), to $RUNNER_TEMP/full-openapi.json.
-# 5. Unless --no-people: makes ci-admin and ci-member (ci_people.py). With
-#    --no-people the first admin is made by a check, on the first-run page.
+# 5. Unless --no-people: makes ci-admin, ci-member and the ci-app key
+#    (ci_people.py). With --no-people the first admin is made by a check, on
+#    the first-run page.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"

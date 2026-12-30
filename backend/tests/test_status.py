@@ -156,7 +156,7 @@ def test_a_newer_release_shows_for_admins(app, admin_client, github):
         [release("nightly")],
     ],
 )
-def test_pre_releases_never_count(app, admin_client, github, answer_json):
+def test_a_full_release_never_hears_of_test_versions(app, admin_client, github, answer_json):
     _, answer = github
     answer["json"] = answer_json
     state = admin_client.post("/api/system/update/check").json()
@@ -393,6 +393,79 @@ def test_right_after_an_upgrade_the_list_is_fetched_at_once(app, admin_client, g
     assert len(calls) == 1  # once the list is there, once a day again
 
 
+@pytest.mark.parametrize("kept", [[{"version": "0.9.0", "url": updates.RELEASES, "notes": ""}], []])
+def test_a_list_from_before_test_versions_were_kept_is_fetched_again(app, admin_client, github, kept):
+    calls, answer = github
+    answer["json"] = [release("v1.0.0")]
+    from requestarr.db import SessionLocal
+
+    now = updates.datetime.now(updates.UTC).isoformat()
+    with SessionLocal() as db:
+        updates._write(db, updates._LATEST_KEY, {"latest": None, "checked_at": now})
+        updates._write(db, updates._RELEASES_KEY, kept)
+        db.commit()
+    updates.check_now()
+    assert len(calls) == 1
+    updates.check_now()
+    assert len(calls) == 1  # saved the new way now: once a day again
+
+
+def test_a_beta_is_offered_the_next_beta(app, admin_client, github, monkeypatch):
+    _, answer = github
+    monkeypatch.setattr(updates, "__version__", "0.10.0-beta.1")
+    answer["json"] = [
+        release("v0.10.0-beta.2", prerelease=True),
+        release("v0.10.0-beta.1"),
+        release("v0.9.1"),
+    ]
+    state = admin_client.post("/api/system/update/check").json()
+    assert state["newer"] is True and state["latest"]["version"] == "0.10.0-beta.2"
+    page = admin_client.get("/api/system/updates").json()
+    assert [(r["version"], r["running"], r["newer"], r["prerelease"]) for r in page["releases"]] == [
+        ("0.10.0-beta.2", False, True, True),
+        ("0.10.0-beta.1", True, False, True),
+        ("0.9.1", False, False, False),
+    ]
+
+
+def test_a_beta_is_offered_the_full_release_when_that_is_newest(app, admin_client, github, monkeypatch):
+    _, answer = github
+    monkeypatch.setattr(updates, "__version__", "0.10.0-beta.2")
+    answer["json"] = [release("v0.10.0"), release("v0.10.0-beta.2"), release("v0.10.0-beta.1")]
+    state = admin_client.post("/api/system/update/check").json()
+    assert state["newer"] is True and state["latest"]["version"] == "0.10.0"
+    # The next minor's beta is newer still, so that's the one offered.
+    answer["json"] = [release("v0.11.0-beta.1"), release("v0.10.0")]
+    state = admin_client.post("/api/system/update/check").json()
+    assert state["latest"]["version"] == "0.11.0-beta.1" and state["newer"] is True
+
+
+def test_on_a_full_release_test_versions_are_neither_offered_nor_listed(
+    app, admin_client, github, monkeypatch
+):
+    _, answer = github
+    monkeypatch.setattr(updates, "__version__", "0.10.0")
+    answer["json"] = [
+        release("v0.11.0-beta.1", prerelease=True),
+        release("v0.10.0"),
+        release("v0.10.0-beta.1"),
+    ]
+    state = admin_client.post("/api/system/update/check").json()
+    assert state["newer"] is False and state["latest"]["version"] == "0.10.0"
+    page = admin_client.get("/api/system/updates").json()
+    assert [(r["version"], r["running"]) for r in page["releases"]] == [("0.10.0", True)]
+    # Moving to the beta needs no new check: the newest of all was kept.
+    monkeypatch.setattr(updates, "__version__", "0.11.0-beta.1")
+    state = admin_client.get("/api/system/update").json()
+    assert state["latest"]["version"] == "0.11.0-beta.1" and state["newer"] is False
+    page = admin_client.get("/api/system/updates").json()
+    assert [(r["version"], r["running"]) for r in page["releases"]] == [
+        ("0.11.0-beta.1", True),
+        ("0.10.0", False),
+        ("0.10.0-beta.1", False),
+    ]
+
+
 def test_only_admins_see_the_count(app, admin_client):
     make_user(admin_client, "kid", "first password 1", must_change_password=False)
     assert sign_in(app, "kid", "first password 1").get("/api/system/badge").status_code == 403
@@ -436,17 +509,38 @@ def test_once_a_day_unless_asked(app, admin_client, github):
 
 
 @pytest.mark.parametrize(
-    ("text", "parsed"),
+    ("text", "key"),
     [
-        ("v1.2.3", (1, 2, 3)),
-        ("1.2.3", (1, 2, 3)),
-        ("0.9.0+local", (0, 9, 0)),
-        ("1.0.0-rc.1", None),
+        ("v1.2.3", (1, 2, 3, 1, ())),
+        ("1.2.3", (1, 2, 3, 1, ())),
+        ("0.9.0+local", (0, 9, 0, 1, ())),
+        ("1.0.0-rc.1", (1, 0, 0, 0, ((1, 0, "rc"), (0, 1, "")))),
         ("", None),
+        ("nightly", None),
+        ("1.0", None),
+        ("1.0.0-", None),
+        ("1.0.0-beta-2", (1, 0, 0, 0, ((1, 0, "beta-2"),))),
     ],
 )
-def test_version_numbers(text, parsed):
-    assert updates.parse(text) == parsed
+def test_version_numbers(text, key):
+    assert updates.order(text) == key
+
+
+def test_versions_sort_the_way_semver_says():
+    # semver.org's own example, then the next patch.
+    ordered = [
+        "1.0.0-alpha",
+        "1.0.0-alpha.1",
+        "1.0.0-alpha.beta",
+        "1.0.0-beta",
+        "1.0.0-beta.2",
+        "1.0.0-beta.11",
+        "1.0.0-rc.1",
+        "1.0.0",
+        "1.0.1",
+    ]
+    assert sorted(reversed(ordered), key=updates.order) == ordered
+    assert updates.is_test(updates.order("1.0.0-beta.2")) and not updates.is_test(updates.order("1.0.0"))
 
 
 # --- admin keys --------------------------------------------------------------------

@@ -113,11 +113,14 @@ SMTP_SSL = smtplib.SMTP_SSL
 
 
 class AlertError(Exception):
-    """Why an alert couldn't go out; str() is the reader's language."""
+    """Why an alert couldn't go out; str() is the reader's language.
+    `names_the_server`: it names the mail server, its port or the sender
+    address, which only those who set mail up see (test_alert)."""
 
-    def __init__(self, message: Words | str):
+    def __init__(self, message: Words | str, *, names_the_server: bool = False):
         super().__init__(now(message))
         self.words = message
+        self.names_the_server = names_the_server
 
     def __str__(self) -> str:
         return now(self.words)
@@ -175,6 +178,9 @@ def email_ready(s: dict) -> bool:
 
 
 def email_ok(address: str | None) -> bool:
+    # Reviewed: the address is checked to be 255 characters at most before the
+    # pattern runs, so the slowest match is still quick.
+    # codeql[py/polynomial-redos]
     return bool(address and len(address) <= 255 and EMAIL.match(address))
 
 
@@ -288,7 +294,8 @@ def send_email(s: dict, to: str, subject: str, text: str) -> None:
                 "The mail server won't send from {sender}. Use the account's own address or a sender "
                 "you verified with the provider.",
                 sender=s["smtp_from"],
-            )
+            ),
+            names_the_server=True,
         ) from e
     except smtplib.SMTPRecipientsRefused as e:
         raise AlertError(say("The mail server turned down the address {to}.", to=to)) from e
@@ -304,14 +311,17 @@ def send_email(s: dict, to: str, subject: str, text: str) -> None:
             )
         ) from e
     except socket.gaierror as e:
-        raise AlertError(say("Can't find the mail server {host}. Check its name.", host=host)) from e
+        raise AlertError(
+            say("Can't find the mail server {host}. Check its name.", host=host), names_the_server=True
+        ) from e
     except (TimeoutError, ConnectionError, smtplib.SMTPServerDisconnected) as e:
         raise AlertError(
             say(
                 "Can't reach {host} on port {port}, or it hung up. Check the port and security.",
                 host=host,
                 port=port,
-            )
+            ),
+            names_the_server=True,
         ) from e
     except (smtplib.SMTPException, OSError) as e:
         raise AlertError(say("Couldn't send the email ({why}).", why=e.__class__.__name__)) from e
@@ -934,7 +944,13 @@ def test_alert(db: Session, user: User) -> dict:
             send_email(s, user.email, subject, alert_text(note, _full_link(s, note.link), language))
             out["email"] = tr("sent")
         except AlertError as e:
-            out["email"] = str(e)
+            if e.names_the_server and not user.can("settings"):
+                # The mail server, its port and the sender address are for
+                # those who set mail up, and the log.
+                log.warning("Test email to profile %s not sent: %s", user.id, e)
+                out["email"] = tr("The email didn't go out. An admin can see why in the log.")
+            else:
+                out["email"] = str(e)
     tokens = push.tokens_for(db, user)
     if tokens:
         try:

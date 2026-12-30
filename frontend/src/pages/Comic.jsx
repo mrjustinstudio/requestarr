@@ -13,6 +13,7 @@ import { Bio } from './Person.jsx';
 import { PosterGrid, PosterRow } from '../components/Posters.jsx';
 import { PageFailed, TitleLoading } from '../components/PageStates.jsx';
 import { t, tp } from '../i18n.js';
+import { imageSrc } from '../pictures.js';
 
 // Comics come from ComicVine, through Bindarr. A series run (ComicVine's
 // "volume"), a story arc or one issue is one request and counts as one comic.
@@ -55,7 +56,7 @@ export function ComicAction({ item, busy, onRequest, className = 'h-10 w-36', ca
 }
 
 function Cover({ src, title }) {
-  if (src) return <img src={src} alt="" loading="lazy" className="aspect-[2/3] w-full rounded-sm object-cover" />;
+  if (src) return <img src={imageSrc(src)} alt="" loading="lazy" className="aspect-[2/3] w-full rounded-sm object-cover" />;
   return (
     <div className="flex aspect-[2/3] w-full items-center justify-center rounded-sm bg-zinc-800 p-2 text-center text-xs text-zinc-500" aria-hidden="true">
       {title}
@@ -108,7 +109,7 @@ function Creators({ people, title }) {
           <li key={p.id} className="min-w-0">
             <Link to={comicPersonPath(p.id)} className="group block">
               {p.photo ? (
-                <img src={p.photo} alt="" loading="lazy" className="aspect-[2/3] w-full rounded-sm object-cover" />
+                <img src={imageSrc(p.photo)} alt="" loading="lazy" className="aspect-[2/3] w-full rounded-sm object-cover" />
               ) : (
                 <div className="flex aspect-[2/3] w-full items-center justify-center rounded-sm bg-zinc-800 text-2xl text-zinc-600" aria-hidden="true">
                   {p.name.slice(0, 1)}

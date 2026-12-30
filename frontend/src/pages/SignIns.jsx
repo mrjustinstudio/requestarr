@@ -19,7 +19,7 @@ function whenLine(row, show) {
   return t('Signed in {first} · last used {last}', { first: show(row.signed_in_at), last: show(row.last_used_at) });
 }
 
-export default function SignIns({ onSignedOut }) {
+export default function SignIns({ onSignedOut, onLoaded }) {
   const ask = useConfirm();
   const toast = useToast();
   const heading = useRef(null);
@@ -63,8 +63,9 @@ export default function SignIns({ onSignedOut }) {
         }
         setError(err.message);
         setFailed(true);
-      });
-  }, [loads]);
+      })
+      .finally(() => onLoaded?.('signins'));
+  }, [loads, onLoaded]);
 
   const end = async (row) => {
     setBusy(row.id);

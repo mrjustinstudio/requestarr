@@ -114,12 +114,16 @@ def real_seasons(info: dict) -> list[int]:
     return sorted({s["number"] for s in info.get("seasons") or [] if (s.get("number") or 0) >= 1})
 
 
+class TooShort(ValueError):
+    """A show with too few seasons for Watch as you go, in plain words."""
+
+
 def first_seasons(db: Session, info: dict) -> list[int]:
     """What a new Watch as you go request asks for: the first season and the
-    ones ahead of it. Raises ValueError for a show that's too short."""
+    ones ahead of it. Raises TooShort for a show that's too short."""
     real = real_seasons(info)
     if len(real) < MIN_SEASONS:
-        raise ValueError(tr("Watch as you go is for shows with {count} or more seasons.", count=MIN_SEASONS))
+        raise TooShort(tr("Watch as you go is for shows with {count} or more seasons.", count=MIN_SEASONS))
     return real[: settings(db)["ahead"] + 1]
 
 

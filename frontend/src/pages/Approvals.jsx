@@ -9,6 +9,7 @@ import {
 import { formatWords } from '../myRequests.js';
 import { N, labels, t, tp } from '../i18n.js';
 import When from '../components/When.jsx';
+import { imageSrc } from '../pictures.js';
 
 // ``onMatch`` opens the search for a book that isn't listed, which can't just
 // be approved; declining one needs a reason. A request removed from Radarr
@@ -111,7 +112,7 @@ function BatchRow({ reqs, onDone, onError, disabled }) {
       <div className={ROW_GRID}>
         <div className={ROW_PICTURE}>
           {first.poster ? (
-            <img src={first.poster} alt="" loading="lazy" className={`${shape} w-10 shrink-0 rounded-sm object-cover`} />
+            <img src={imageSrc(first.poster)} alt="" loading="lazy" className={`${shape} w-10 shrink-0 rounded-sm object-cover`} />
           ) : (
             <div className={`${shape} w-10 shrink-0 rounded-sm bg-zinc-800`} aria-hidden="true" />
           )}

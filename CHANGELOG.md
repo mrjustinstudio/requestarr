@@ -5,6 +5,55 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+- **A "that doesn't fit" answer (422) no longer repeats what was sent**, so a typed password
+  isn't sent back. Each error keeps `loc`, `msg` and `type`; `input` and `ctx` are left out
+  (the API description always had them as optional), and at most 50 errors are listed.
+- **A member's test alert no longer names the mail server.** When the test email can't go out
+  because of the mail server's name, its port or the sender address, a member sees "The email
+  didn't go out. An admin can see why in the log." and the reason goes to the log. Admins, and
+  roles that change settings, still see the whole reason.
+- **Pictures come through Requestarr.** Posters, covers, cast photos and logos from TMDB,
+  MusicBrainz, Bindarr's book sites and the others are fetched by Requestarr
+  (`GET /api/covers?url=`), so the website loads pictures only from Requestarr itself
+  (`img-src 'self' data: blob:`, no longer any https site) and those sites don't see who looks at
+  what. Requestarr fetches only http(s) addresses on the usual ports with no name or password in
+  them, only from public addresses (never the home network, this machine or the NAS, including an
+  IPv4 address carried inside an IPv6 one, and site-local IPv6: the name is looked up once and
+  the connection goes to that checked address, and every redirect is checked the same way, at
+  most 5), with no cookies or keys sent along, only pictures judged by their bytes (JPEG, PNG,
+  WebP, GIF or AVIF, never SVG) of at most 10 MB, a few at a time and within 15 seconds, and
+  keeps them in memory (64 MB at most) for six hours. A picture it can't get shows a plain
+  placeholder. The privacy page says so. The phone and TV apps still load pictures straight from
+  those sites. Copied from Bindarr, with those extra address checks.
+- **Pages keep other sites' content apart** (`Cross-Origin-Embedder-Policy: credentialless` and
+  `Cross-Origin-Resource-Policy: same-origin`). YouTube's trailer player is marked to load under
+  it; browsers that can't load it that way (Firefox today) show **Play on YouTube** in the
+  trailer pop-up instead of the player.
+
+### Changed
+- **The phone app's opening screen follows the phone's light or dark setting.** In light mode it's
+  the magnifying glass in indigo and pink on a pale background (#eef0ff); in dark mode, the same
+  look as before (#141641), larger. The mark is about half the screen's width on an iPhone, and
+  Android 12 and later show all of it, with no corner cut. It's the same whichever app icon is
+  picked. It comes with the next phone build.
+
+### Fixed
+- **A beta is offered the next beta.** The update check left every beta out of GitHub's list, so
+  someone on a beta only ever heard about a full release. Now a beta is offered the next beta,
+  or the full release if that's newer (0.10.0-beta.1, then 0.10.0-beta.2, then 0.10.0), and
+  System, Updates lists the betas with a **Beta** mark. A full release is still only offered
+  full releases and never lists a beta. 0.10.0-beta.1 is affected.
+- **My account no longer jumps while it loads.** Its cards came in one by one, each pushing the
+  others down; now they show together once they've loaded (at most 4 seconds).
+- **A website address with a NUL in it** (like `/a%00b`) answers "Not found" instead of a server
+  error.
+- **A request body with NaN, Infinity or 1e999 in it, nested very deep, or not text at all**
+  (bytes sent as something other than JSON) gets the usual "that doesn't fit" answer (422)
+  instead of a server error, on every route that takes a body.
+- **A long odd game name** sent by another app is matched quickly: names are cut to 300
+  characters before the tags in brackets are taken off.
+
 ## [0.10.0-beta.1] - 2026-12-30
 
 A beta: the image tag is `:beta` (or `:0.10.0-beta.1`); `:latest` stays on 0.9.1.

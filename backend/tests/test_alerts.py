@@ -453,6 +453,21 @@ def test_test_alerts_say_how_each_went(app, ready, fakes):
     assert inbox(kid)[0]["title"] == "Test alert"
 
 
+def test_a_members_test_email_doesnt_name_the_mail_server(app, ready, fakes):
+    # The mail server, its port and the sender address are for those who set
+    # mail up: a member gets a plain line, the admin the whole reason.
+    mail_server(ready)
+    FakeSMTP.unknown_host = True
+    kid = person(app, ready)
+    kid.put("/api/account/alerts", json={"email": "kid@example.test", "email_alerts": True})
+    out = kid.post("/api/account/alerts/test").json()
+    assert out["email"] == "The email didn't go out. An admin can see why in the log."
+    assert "smtp.example.test" not in str(out)
+    ready.put("/api/account/alerts", json={"email": "boss@example.test", "email_alerts": True})
+    out = ready.post("/api/account/alerts/test").json()
+    assert out["email"] == "Can't find the mail server smtp.example.test. Check its name."
+
+
 def test_the_admin_test_email(app, ready, fakes):
     mail_server(ready)
     r = ready.post("/api/settings/alerts/test", json={})

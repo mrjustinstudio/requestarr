@@ -24,6 +24,7 @@ import { N, currentLanguage, labels, midSentence, t, tp } from '../i18n.js';
 import { ComicAction } from './Comic.jsx';
 import { NOTHING_SET_UP, searchKinds, tvBody, useReadyKinds, useRights, useWatchAlong } from '../setUp.js';
 import { comicBody, runLine } from '../comics.js';
+import { imageSrc } from '../pictures.js';
 
 const STATE_LABEL = labels({ available: N('On the server'), requested: N('Requested'), downloading: N('Downloading'), none: '' });
 const FIND = labels({
@@ -131,7 +132,7 @@ function slotWord(item) {
 function Poster({ src, title, square = false }) {
   const shape = square ? 'aspect-square' : 'aspect-[2/3]';
   if (!src) return <div className={`${shape} w-20 shrink-0 rounded-sm bg-zinc-800`} aria-hidden="true" />;
-  return <img src={src} alt="" title={title} loading="lazy" className={`${shape} w-20 shrink-0 rounded-sm object-cover`} />;
+  return <img src={imageSrc(src)} alt="" title={title} loading="lazy" className={`${shape} w-20 shrink-0 rounded-sm object-cover`} />;
 }
 
 // Seasons on the server or already yours show ticked and can't change;

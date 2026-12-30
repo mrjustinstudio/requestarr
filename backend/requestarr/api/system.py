@@ -165,7 +165,8 @@ def badge(_: User = Depends(require_admin)) -> dict:
 @router.get("/updates")
 def update_history(_: User = Depends(require_admin), db: Session = Depends(get_session)) -> dict:
     """System > Updates: every full release with its notes, newest first, and
-    which one this server runs. Empty while looking for new versions is off."""
+    which one this server runs; test versions too when this server runs one.
+    Empty while looking for new versions is off."""
     return updates.history(db)
 
 
@@ -308,4 +309,7 @@ def download_log_file(name: str, _: User = Depends(require_admin)) -> FileRespon
     p = logbuffer.file_path(name)
     if p is None:
         raise HTTPException(status_code=404, detail=tr("No such log file"))
+    # Reviewed: logbuffer.file_path only gives a file in the log folder whose
+    # name fully matches FILE_NAME_RE (requestarr.log or requestarr.log.N).
+    # codeql[py/path-injection]
     return FileResponse(p, media_type="text/plain; charset=utf-8", filename=name)

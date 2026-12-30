@@ -4,6 +4,7 @@ import { api } from '../api.js';
 import { t, tp } from '../i18n.js';
 import When from '../components/When.jsx';
 import { LoadingLines } from '../components/PageStates.jsx';
+import { imageSrc } from '../pictures.js';
 
 // Your Requestarr inbox. Opening it marks everything read. Clear all
 // deletes your own alerts after asking.
@@ -76,7 +77,7 @@ export default function Alerts({ onRead }) {
           {rows && rows.map((a) => (
             <li key={a.id} className="flex items-start gap-3 border-t border-zinc-800 py-3 first:border-t-0">
               {a.poster ? (
-                <img src={a.poster} alt="" loading="lazy" className="aspect-[2/3] w-10 shrink-0 rounded-sm object-cover" />
+                <img src={imageSrc(a.poster)} alt="" loading="lazy" className="aspect-[2/3] w-10 shrink-0 rounded-sm object-cover" />
               ) : (
                 <div className="aspect-[2/3] w-10 shrink-0 rounded-sm bg-zinc-800" aria-hidden="true" />
               )}

@@ -28,7 +28,8 @@ LOG_DIR_NAME = "logs"
 LOG_FILE = "requestarr.log"
 FILE_BYTES = 2_000_000
 FILE_COUNT = 5
-FILE_NAME_RE = re.compile(r"^requestarr\.log(\.[1-9][0-9]*)?$")
+# Matched whole (fullmatch): "$" alone would let a newline through at the end.
+FILE_NAME_RE = re.compile(r"requestarr\.log(\.[1-9][0-9]*)?")
 
 LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
@@ -236,7 +237,7 @@ def list_files() -> list[dict]:
         return []
     files = []
     for p in d.iterdir():
-        if p.is_file() and FILE_NAME_RE.match(p.name):
+        if p.is_file() and FILE_NAME_RE.fullmatch(p.name):
             st = p.stat()
             files.append(
                 {
@@ -252,7 +253,10 @@ def list_files() -> list[dict]:
 def file_path(name: str) -> Path | None:
     """Path of a log file by its bare name, or None if the name is not a log file."""
     d = _log_dir
-    if d is None or not FILE_NAME_RE.match(name or ""):
+    if d is None or not FILE_NAME_RE.fullmatch(name or ""):
         return None
     p = d / name
+    # Reviewed: name fully matches FILE_NAME_RE just above, so it's a bare
+    # file name (requestarr.log or requestarr.log.N) inside the log folder.
+    # codeql[py/path-injection]
     return p if p.is_file() else None

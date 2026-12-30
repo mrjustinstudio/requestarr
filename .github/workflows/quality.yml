@@ -176,17 +176,31 @@ jobs:
       - name: Every route, signed in as the admin, must never answer a server error
         # From the full description start_copy.sh wrote (the app serves none).
         # .github/schemathesis.toml says why 502 and 503 are answers, not faults.
-        # Left out: what would end the run's own sign-in (sign out, signing
-        # out everywhere or one sign-in, a new password, deleting the account),
-        # take the admin away (another admin it made could turn ci-admin into
-        # a plain user, or delete it) or stop the copy (restart, shut down,
-        # restoring a backup), after which every later answer would be a
-        # quiet 401 or 403. The next step checks that this held.
+        # Left out: what would end or weaken the run's own sign-in (setup,
+        # signing in, with a password or through Plex, Jellyfin or Emby,
+        # signing out, everywhere or one sign-in, a new password, deleting the
+        # account), take the admin away (another admin it made could turn
+        # ci-admin into a plain user, or delete it) or stop the copy (restart,
+        # shut down, restoring a backup), after which every later answer would
+        # be a quiet 401 or 403. backend/tests/test_odd_input.py gives these
+        # their odd input instead, and checks this list matches its own.
+        # schemathesis.toml fails the run on any route that only answered 401
+        # or 403 (missing_auth); if Schemathesis still says "Authentication
+        # failed", this step fails too, since those routes weren't really
+        # tried. The next step checks the admin is still signed in. The routes
+        # other apps call take an app key, not a sign-in: the step after has
+        # them.
         run: |
+          set -o pipefail
           "$RUNNER_TEMP/st/bin/st" --config-file .github/schemathesis.toml run "$FULL_OPENAPI" \
             --url "$REQUESTARR_URL" \
             --header "Cookie: requestarr_session=$REQUESTARR_ADMIN_COOKIE" \
             --checks not_a_server_error \
+            --exclude-path-regex '^/api/service/' \
+            --exclude-path /api/auth/setup \
+            --exclude-path /api/auth/login \
+            --exclude-path '/api/auth/media/{kind}' \
+            --exclude-path /api/auth/plex/check \
             --exclude-path /api/auth/logout \
             --exclude-path /api/auth/logout-everywhere \
             --exclude-path '/api/auth/sign-ins/{sign_in_id}' \
@@ -201,10 +215,40 @@ jobs:
             --exclude-name 'DELETE /api/users/{user_id}' \
             --max-examples 25 --workers 1 --seed 20261230 \
             --suppress-health-check all \
-            --request-timeout 20 \
-            --report junit --report-dir "$RUNNER_TEMP/schemathesis"
+            --request-timeout 40 \
+            --report junit --report-dir "$RUNNER_TEMP/schemathesis" \
+            2>&1 | tee "$RUNNER_TEMP/schemathesis.log"
+          python3 .github/scripts/no_auth_failed.py "$RUNNER_TEMP/schemathesis.log"
       - name: Still up, and still signed in as the admin
         run: python3 .github/scripts/still_admin.py Schemathesis
+      - name: The routes other apps call, with an app key, must never answer a server error
+        # They take an app key (X-Api-Key), not a sign-in, so the run above
+        # only got 401 from them. ci_people.py made the ci-app key. First with
+        # the person's name (X-Requestarr-User) made up too, then as
+        # ci-member, so the odd input reaches the request code itself. Here
+        # "Authentication failed" would mean the key wasn't taken.
+        run: |
+          set -o pipefail
+          apps() {
+            "$RUNNER_TEMP/st/bin/st" --config-file .github/schemathesis.toml run "$FULL_OPENAPI" \
+              --url "$REQUESTARR_URL" \
+              --header "X-Api-Key: $REQUESTARR_APP_KEY" \
+              --include-path-regex '^/api/service/' \
+              --checks not_a_server_error \
+              --max-examples 25 --workers 1 --seed 20261230 \
+              --suppress-health-check all \
+              --request-timeout 40 \
+              "$@"
+          }
+          apps --report junit --report-dir "$RUNNER_TEMP/schemathesis-apps" \
+            2>&1 | tee "$RUNNER_TEMP/schemathesis-apps.log"
+          python3 .github/scripts/no_auth_failed.py "$RUNNER_TEMP/schemathesis-apps.log"
+          apps --header "X-Requestarr-User: ci-member" \
+            --report junit --report-dir "$RUNNER_TEMP/schemathesis-apps-member" \
+            2>&1 | tee "$RUNNER_TEMP/schemathesis-apps-member.log"
+          python3 .github/scripts/no_auth_failed.py "$RUNNER_TEMP/schemathesis-apps-member.log"
+      - name: Still up, the app key still taken, and still signed in as the admin
+        run: python3 .github/scripts/still_admin.py "Schemathesis on the app routes" --app-key
       - name: The copy's log
         if: failure()
         run: docker logs requestarr 2>&1 | tail -300

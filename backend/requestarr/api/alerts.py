@@ -327,6 +327,11 @@ def test_channel(
     except outgoing.TargetProblem as e:
         t.last_sent_at, t.last_ok, t.last_error = utcnow(), False, str(e)[:500]
         db.commit()
+        # Reviewed: a TargetProblem's text is Requestarr's own words, an error's
+        # class name, the JSON reader's short reason or up to 160 characters of
+        # the alert service's own answer (outgoing.deliver, personal.py); never a
+        # trace, and no httpx, database or file system error text.
+        # codeql[py/stack-trace-exposure]
         return {"ok": False, "detail": str(e), "channel": personal.out(t)}
     t.last_sent_at, t.last_ok, t.last_error = utcnow(), True, None
     db.commit()
@@ -344,4 +349,10 @@ def test_alert(
     """Send yourself a test alert: to the Alerts page, and by email if yours
     is turned on. At most 10 an hour, so it can't be used to flood a mailbox."""
     _allow_test(request, user)
+    # Reviewed: test_alert's notes are AlertError and PushError texts,
+    # Requestarr's own words with an error's class name at most (alerts.py,
+    # push.py); never a trace, and no httpx, mail or file system error text.
+    # A mail problem that names the mail server, its port or the sender goes
+    # only to those who may change the mail settings; others get a plain line.
+    # codeql[py/stack-trace-exposure]
     return alerts.test_alert(db, user)

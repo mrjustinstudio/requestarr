@@ -4,6 +4,7 @@ import { FORMAT_LABEL, seriesLine } from '../books.js';
 import { onceShown } from '../searching.js';
 import { GreyRows, SearchButton, SearchSays } from './Searching.jsx';
 import { t } from '../i18n.js';
+import { imageSrc } from '../pictures.js';
 
 // An admin finds the book someone asked for: search, then press the right
 // one. The request becomes a normal one for it and goes to Bindarr.
@@ -73,7 +74,7 @@ export function MatchBook({ r, onDone, onCancel }) {
           {results.map((b) => (
             <li key={`${b.provider}-${b.foreign_id}`} className="flex items-center gap-3 py-2">
               {b.poster
-                ? <img src={b.poster} alt="" loading="lazy" className="aspect-[2/3] w-10 shrink-0 rounded-sm object-cover" />
+                ? <img src={imageSrc(b.poster)} alt="" loading="lazy" className="aspect-[2/3] w-10 shrink-0 rounded-sm object-cover" />
                 : <div className="aspect-[2/3] w-10 shrink-0 rounded-sm bg-zinc-800" aria-hidden="true" />}
               <div className="min-w-0 flex-1">
                 <div className="line-clamp-2 text-sm font-medium">{b.title}</div>

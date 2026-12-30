@@ -123,16 +123,19 @@ SECTIONS = [
                 "Posters, the Trending and Popular lists, and where to watch a title come from TMDB (where to watch: from JustWatch, through TMDB). The server asks TMDB for them in your language and country, if you picked them; nothing else about you is sent."
             ),
             keep(
-                "Cast photos TMDB doesn't have come from the server's Plex and from Wikidata and Wikimedia Commons, which the server asks by each actor's TMDB number; nothing about you is sent. Your device then loads those photos from Plex's and Wikimedia's picture servers, which see its internet address, as with any picture on the web."
+                "Cast photos TMDB doesn't have come from the server's Plex and from Wikidata and Wikimedia Commons, which the server asks by each actor's TMDB number; nothing about you is sent."
             ),
             keep(
-                "Music pages ask MusicBrainz (musicbrainz.org) for the albums and tracks of artists the server's Lidarr doesn't have yet, by their MusicBrainz numbers only; nothing about you is sent (the owner can turn this off). Your device loads album covers from the Cover Art Archive (coverartarchive.org) and the picture servers Lidarr points to, which see its internet address, as with any picture on the web."
+                "Music pages ask MusicBrainz (musicbrainz.org) for the albums and tracks of artists the server's Lidarr doesn't have yet, by their MusicBrainz numbers only; nothing about you is sent (the owner can turn this off). Album covers come from the Cover Art Archive (coverartarchive.org) and the picture servers Lidarr points to."
             ),
             keep(
-                "Comic and manga searches go to the server's Bindarr, which asks ComicVine (comics) or AniList (anilist.co, manga) by the words searched; nothing about you is sent. Your device loads their covers from ComicVine's and AniList's picture servers, which see its internet address, as with any picture on the web."
+                "Comic and manga searches go to the server's Bindarr, which asks ComicVine (comics) or AniList (anilist.co, manga) by the words searched; nothing about you is sent. Their covers come from ComicVine's and AniList's picture servers."
             ),
             keep(
-                "Discover's Popular albums ask ListenBrainz (listenbrainz.org) once a day for the albums most played on its site last week. Only Requestarr's name, version and website address (requestarr.app) go with it, nothing about you or the server (the owner can turn this off). Their covers load on your device from the Cover Art Archive, as above."
+                "Discover's Popular albums ask ListenBrainz (listenbrainz.org) once a day for the albums most played on its site last week. Only Requestarr's name, version and website address (requestarr.app) go with it, nothing about you or the server (the owner can turn this off). Their covers come from the Cover Art Archive, as above."
+            ),
+            keep(
+                "On the website, these posters, covers and photos come through the server: it fetches each picture and passes it on, so those sites see the server's internet address, not your device's. The phone and TV apps load them straight from those sites, which then see your device's internet address, as with any picture on the web."
             ),
             keep(
                 "Trailers play in YouTube's privacy-enhanced player (youtube-nocookie.com), only when you press a trailer button. YouTube then sees what it sees from anyone watching a video, such as your device's internet address, under YouTube's own privacy policy. \"Send to my phone\" on the Apple TV sends the trailer to your phone as a phone alert, as above."

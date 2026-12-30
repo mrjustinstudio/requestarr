@@ -8,6 +8,7 @@ import PlayLink from './PlayLink.jsx';
 import { JOIN_HINT, authorPath, canTick, titlePath } from '../kinds.js';
 import { N, labels, t, tp } from '../i18n.js';
 import { LoadingLines } from './PageStates.jsx';
+import { imageSrc } from '../pictures.js';
 
 const STATE_LABEL = labels({ available: N('On the server'), requested: N('Requested'), downloading: N('Downloading') });
 
@@ -50,7 +51,7 @@ function Authors({ book }) {
 function Cover({ src, className = '' }) {
   return (
     <div className={`relative shrink-0 bg-zinc-800 ${className}`}>
-      {src && <img src={src} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />}
+      {src && <img src={imageSrc(src)} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />}
     </div>
   );
 }

@@ -304,6 +304,18 @@ too, and stops their alerts, without changing your password. Signing out in a br
 phone app also stops its alerts. Alerts turned on before this version belong to their sign-in
 once that browser or phone opens Requestarr again; until then the list says so.
 
+### Pictures and trailers
+
+Posters, covers, cast photos and logos from TMDB, MusicBrainz, Bindarr's book sites and the others
+are fetched by Requestarr and shown from Requestarr, so on the website your browser never visits
+those sites and they don't see what you look at. Requestarr fetches only pictures (up to 10 MB)
+and only from the public internet, never from your own network; one it can't get shows a plain
+placeholder. The phone and TV apps still load pictures straight from those sites.
+
+Trailers play in YouTube's privacy-enhanced player. Requestarr's pages keep other sites' content
+apart from them, and the player is marked to load that way; a browser that can't load it like
+that (Firefox today) shows **Play on YouTube** in the trailer pop-up instead.
+
 ### Behind a reverse proxy
 
 People reach Requestarr through a reverse proxy (for HTTPS, or from outside the house)? Set
@@ -431,8 +443,10 @@ version is out. The old addresses (Settings, Status; Settings, Backups; Logs) op
 (`api.github.com/repos/mrjustinstudio/requestarr/releases`). Nothing about your server, your
 people or your requests is sent; it's an ordinary visit with "Requestarr" as the program's name.
 When a newer version is out, admins see a small banner linking System, Updates, and Status says so
-too. Pre-releases never count. If the server is offline, nothing breaks: the last answer stays and
-Tasks says GitHub couldn't be reached. Turn it off on System, Updates.
+too. A full release is only offered full releases. A beta is offered the next beta, or the full
+release if that's newer, and System, Updates marks betas. If the server is offline, nothing
+breaks: the last answer stays and Tasks says GitHub couldn't be reached. Turn it off on System,
+Updates.
 
 **Health:** `GET /api/system/health` needs no key. It answers `{"ok": true, "version": "…"}`
 while Requestarr runs and can read its database, and 503 with `"ok": false` when it can't. The

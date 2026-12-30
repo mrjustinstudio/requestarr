@@ -65,7 +65,8 @@ ADMIN_DOCS: dict[tuple[str, str], tuple[str, str, str]] = {
     ("get", "/api/system/updates"): (
         "listUpdates", "Every version",
         "Every full Requestarr release from GitHub, newest first, with its notes (Markdown), `running` for "
-        "the one this server runs and `newer` for ones after it. Empty while looking for new versions is off.",
+        "the one this server runs and `newer` for ones after it. A server on a test version (a beta) also "
+        "gets the test versions, marked `prerelease`. Empty while looking for new versions is off.",
     ),
     ("get", "/api/system/events"): (
         "listEvents", "Events",

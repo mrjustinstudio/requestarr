@@ -1,6 +1,6 @@
 import UserRound from 'lucide-react/icons/user-round';
 import { pictureFor } from '../avatars.js';
-import { withBase } from '../base.js';
+import { imageSrc } from '../pictures.js';
 
 // A profile picture: your photo, a built-in picture, or a plain person
 // icon. It's decoration next to a name, so screen readers skip it unless a
@@ -11,7 +11,7 @@ export default function Avatar({ avatar, size = 28, label }) {
   if (avatar?.photo) {
     return (
       <img
-        src={avatar.photo.startsWith('/') ? withBase(avatar.photo) : avatar.photo}
+        src={imageSrc(avatar.photo)}
         alt={label || ''}
         width={size}
         height={size}

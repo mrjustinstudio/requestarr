@@ -18,6 +18,7 @@ import { N, labels, t, tp } from '../i18n.js';
 import When from '../components/When.jsx';
 import { Spinner } from '../components/Searching.jsx';
 import { LoadingLines } from '../components/PageStates.jsx';
+import { imageSrc } from '../pictures.js';
 
 export const STATUS_LABEL = labels({
   pending: N('Waiting for approval'),
@@ -91,7 +92,7 @@ export function RequestRow({ r, children, extra, showUser = false }) {
   // Album covers are square.
   const shape = r.kind === 'music' ? 'aspect-square' : 'aspect-[2/3]';
   const poster = r.poster ? (
-    <img src={r.poster} alt="" loading="lazy" className={`${shape} w-10 shrink-0 rounded-sm object-cover`} />
+    <img src={imageSrc(r.poster)} alt="" loading="lazy" className={`${shape} w-10 shrink-0 rounded-sm object-cover`} />
   ) : (
     <div className={`${shape} w-10 shrink-0 rounded-sm bg-zinc-800`} aria-hidden="true" />
   );
