@@ -18,6 +18,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from ..models import OPEN_STATUSES, MediaRequest, RequestFollower, User
+from . import library, progress
 
 log = logging.getLogger(__name__)
 
@@ -77,7 +78,7 @@ def join(db: Session, user: User, reqs: list[MediaRequest]) -> MediaRequest:
         raise AlreadyYours()
     db.commit()
     for req in joined:
-        log.info("Request %s: profile %s asked for it too", req.id, user.id)
+        log.info("Request %s: user %s asked for it too", req.id, user.id)
     return joined[0]
 
 
@@ -99,7 +100,7 @@ def leave(db: Session, user: User, req: MediaRequest) -> bool:
         return False
     db.delete(row)
     db.commit()
-    log.info("Request %s: profile %s stopped following it", req.id, user.id)
+    log.info("Request %s: user %s stopped following it", req.id, user.id)
     return True
 
 
@@ -118,7 +119,7 @@ def hand_over(db: Session, req: MediaRequest) -> bool:
     req.user_id = row.user_id
     db.delete(row)
     db.commit()
-    log.info("Request %s: profile %s took it back; profile %s has it now", req.id, old, req.user_id)
+    log.info("Request %s: user %s took it back; user %s has it now", req.id, old, req.user_id)
     return True
 
 
@@ -130,28 +131,53 @@ def _keys(req: MediaRequest) -> list[tuple]:
     if req.kind == "movie":
         return [("movie", req.tmdb_id)]
     if req.kind == "tv":
-        return [("tv", req.tvdb_id, n) for n in req.season_list]
+        # Whole seasons, and single episodes as (tv, show, season, episode).
+        return [("tv", req.tvdb_id, n) for n in req.full_seasons] + [
+            ("tv", req.tvdb_id, n, e) for n, eps in sorted(req.episode_map.items()) for e in eps
+        ]
     if req.kind == "book":
         return [("book", req.provider, req.foreign_id, f) for f in req.format_list]
     if req.kind == "game":
         return [("game", req.provider, req.foreign_id, req.platform)]
     if req.kind == "comic":
         return [("comic", req.foreign_id)]
+    if req.kind == "music":
+        return [("music", req.foreign_id)]
+    if req.kind == "manga":
+        return [("manga", req.foreign_id)]
     return []
+
+
+def _whole(key: tuple) -> tuple:
+    """A request key without its season or format: the card it belongs to."""
+    return key[:2] if key[0] == "tv" else key[:3] if key[0] == "book" else key
 
 
 def mark(db: Session, user: User, kind: str, items: list[dict]) -> list[dict]:
     """Say on each result whether it's already yours (``mine``: you asked
     or joined) and whether you can join someone else's request for it
     (``joinable``). For shows that's per season, for books per format.
-    Never says who asked."""
+    Never says who asked.
+
+    Each result also gets its status badge (``badge``, services/progress.py)
+    and ``request_ids``, the open requests behind it, so a page can follow
+    them on /api/live."""
     if not items:
         return items
     asked: dict[tuple, set[int]] = {}
+    reqs: dict[int, MediaRequest] = {}
+    by_card: dict[tuple, list[MediaRequest]] = {}
     stmt = select(MediaRequest).where(MediaRequest.kind == kind, MediaRequest.status.in_(OPEN_STATUSES))
     for req in db.scalars(stmt):
+        reqs[req.id] = req
+        cards = set()
         for key in _keys(req):
-            asked.setdefault(key, set()).add(req.id)
+            # A better copy only shows on the badge: it's nobody's to join.
+            if not req.redo:
+                asked.setdefault(key, set()).add(req.id)
+            cards.add(_whole(key))
+        for card in cards:
+            by_card.setdefault(card, []).append(req)
     mine = mine_ids(db, user)
 
     def flags(target: dict, key: tuple) -> None:
@@ -159,32 +185,72 @@ def mark(db: Session, user: User, kind: str, items: list[dict]) -> list[dict]:
         target["mine"] = bool(ids & mine)
         target["joinable"] = bool(ids) and not target["mine"]
 
+    def badge(item: dict, card: tuple, some_here: bool = False, formats: list[str] | None = None) -> None:
+        found = by_card.get(card, [])
+        waiting = item.pop("waiting", None)
+        item["badge"] = progress.item_badge(item.get("state"), found, some_here=some_here, waiting=waiting)
+        item["request_ids"] = [r.id for r in found]
+        here = item.get("state") == "available" or some_here
+        # An album row already knows its link (found by its releases too).
+        item["play"] = (item.get("play") or library.link_for(kind, item, formats=formats)) if here else None
+        item["badge"] = library.with_place(item["badge"], item["play"])
+
     for item in items:
         if kind == "movie":
             flags(item, ("movie", item.get("tmdb_id")))
+            badge(item, ("movie", item.get("tmdb_id")))
         elif kind == "tv":
             for s in item.get("seasons") or []:
                 flags(s, ("tv", item.get("tvdb_id"), s["number"]))
             seasons = item.get("seasons") or []
             item["mine"] = any(s["mine"] for s in seasons)
             item["joinable"] = any(s["joinable"] for s in seasons)
+            here = any(s.get("state") == "available" or s.get("complete") for s in seasons)
+            badge(item, ("tv", item.get("tvdb_id")), some_here=here)
         elif kind == "book":
             for f in item.get("formats") or []:
                 flags(f, ("book", item.get("provider"), item.get("foreign_id"), f["format"]))
             formats = item.get("formats") or []
             item["mine"] = any(f["mine"] for f in formats)
             item["joinable"] = any(f["joinable"] for f in formats)
+            there = [f["format"] for f in formats if f.get("state") == "available" or f.get("available")]
+            badge(
+                item,
+                ("book", item.get("provider"), item.get("foreign_id")),
+                some_here=bool(there),
+                formats=there,
+            )
         elif kind == "game":
-            flags(item, ("game", item.get("provider"), item.get("foreign_id"), item.get("platform")))
+            key = ("game", item.get("provider"), item.get("foreign_id"), item.get("platform"))
+            flags(item, key)
+            badge(item, key)
         elif kind == "comic":
             # A run, an arc or an issue (``target`` is ComicVine's id).
             flags(item, ("comic", item.get("target")))
+            badge(item, ("comic", item.get("target")))
+        elif kind == "manga":
+            key = ("manga", item.get("foreign_id"))
+            flags(item, key)
+            badge(item, key)
+        elif kind == "music" and item.get("scope") == "album":
+            # Artists have no requests of their own: their albums do.
+            key = ("music", item.get("foreign_id"))
+            flags(item, key)
+            badge(item, key)
     return items
 
 
 def mark_rows(db: Session, user: User, reply: dict) -> dict:
-    """mark() for each of Discover's rows."""
+    """mark() for each of Discover's rows. Rows of kinds the profile's role
+    can't ask for are left out."""
+    allowed = set(user.kinds)
+    rows = []
     for row in reply.get("rows") or []:
         kind = row.get("kind") or row["id"].split("-")[1]
+        if kind not in allowed:
+            continue
         mark(db, user, kind, row.get("items") or [])
+        rows.append(row)
+    if "rows" in reply:
+        reply["rows"] = rows
     return reply

@@ -13,7 +13,7 @@ from .conftest import ADMIN, client_for, make_user, sign_in
 
 def test_status_before_setup(client):
     r = client.get("/api/auth/status").json()
-    assert r == {"setup_needed": True, "user": None, "setup_code_needed": False}
+    assert r == {"setup_needed": True, "user": None, "media_sign_in": [], "setup_code_needed": False}
 
 
 def test_setup_makes_the_first_admin_and_signs_in(client):

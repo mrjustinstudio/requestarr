@@ -249,6 +249,44 @@ def test_bulk_doesnt_ask_for_any_if_they_dont_all_fit(app, ready, apps):
     assert ask_books(kid, items=MISTBORN[:2], formats=["ebook", "audiobook"]).status_code == 201
 
 
+def test_a_request_manager_asks_for_a_series_for_someone_else(app, ready, apps):
+    ready.put("/api/settings/limits", json={"days": 7, "defaults": {"book": 1}})
+    make_user(ready, "mia", "mia password 1", must_change_password=False, role="manager")
+    mia = sign_in(app, "mia", "mia password 1")
+    kid = person(app, ready)
+    kid_id = kid.get("/api/auth/status").json()["user"]["id"]
+    teen = person(app, ready, "teen")
+    teen.get("/api/author", params={"name": "Brandon Sanderson"})
+    ask_books(teen, items=[("hardcover", "hc-2")])
+
+    body = {"items": [{"provider": p, "foreign_id": f} for p, f in MISTBORN], "formats": ["ebook"]}
+    r = mia.post("/api/requests/books", json={**body, "for_user_id": kid_id})
+    assert r.status_code == 201, r.text
+    out = r.json()
+    # The kid's, approved by the manager at once; their limit of 1 doesn't stop it.
+    assert [(q["title"], q["user"], q["made_by"], q["status"]) for q in out["requests"]] == [
+        ("The Final Empire", "kid", "mia", "approved"),
+        ("The Hero of Ages", "kid", "mia", "approved"),
+    ]
+    assert out["joined"] == 1, "the kid joins the teen's request"
+    assert len(calls(apps, "/ebooks", "POST")) == 2
+    mine = kid.get("/api/requests/mine").json()["requests"]
+    assert {q["title"] for q in mine} == {"The Final Empire", "The Hero of Ages", "The Well of Ascension"}
+    # Nothing waits for an admin.
+    assert not [a for a in alerts(ready) if a["event"] == "request_new" and "Mistborn" in a["title"]]
+
+    # Only managers ask for someone else, for real profiles whose role allows it.
+    r = kid.post("/api/requests/books", json={**body, "for_user_id": 1})
+    assert r.status_code == 403
+    r = mia.post("/api/requests/books", json={**body, "for_user_id": 9999})
+    assert r.status_code == 404
+    r = ready.post("/api/roles", json={"name": "Watchers", "kinds": ["movie"]})
+    watcher = person(app, ready, "watcher", role_id=r.json()["id"])
+    watcher_id = watcher.get("/api/auth/status").json()["user"]["id"]
+    r = mia.post("/api/requests/books", json={**body, "for_user_id": watcher_id})
+    assert r.status_code == 403 and "watcher's role can't ask for that" in r.json()["detail"]
+
+
 def test_bulk_looks_up_books_it_doesnt_remember(app, ready, apps):
     out = ask_books(ready, items=[("google_books", "gb-1"), ("google_books", "nope")]).json()
     assert [q["title"] for q in out["requests"]] == ["Hyperion"]

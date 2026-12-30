@@ -1,4 +1,6 @@
+import LoaderCircle from 'lucide-react/icons/loader-circle';
 import { SLOW_WORDS, nothingFor, searchingFor, useSlow } from '../searching.js';
+import { t, tp } from '../i18n.js';
 
 // What every search shows while it runs, the same way in all our apps: a
 // spinner and "Searching…" in the button, pulsing placeholders shaped like
@@ -7,20 +9,17 @@ import { SLOW_WORDS, nothingFor, searchingFor, useSlow } from '../searching.js';
 
 export function Spinner({ className = 'size-4' }) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={`${className} shrink-0 motion-safe:animate-spin`}>
-      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="3" className="opacity-25" />
-      <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
-    </svg>
+    <LoaderCircle strokeWidth={3} aria-hidden="true" className={`${className} shrink-0 motion-safe:animate-spin`} />
   );
 }
 
 // A Search button. While `searching` it can't be pressed again but keeps the
 // keyboard's focus, which a disabled button would lose.
-export function SearchButton({ searching, disabled = false, className = 'btn', children = 'Search', ...rest }) {
+export function SearchButton({ searching, disabled = false, className = 'btn', children = t('Search'), ...rest }) {
   return (
     <button {...rest} className={`${className} ${searching ? 'cursor-progress' : ''}`} disabled={disabled && !searching}
       aria-disabled={searching || undefined} aria-busy={searching || undefined}>
-      {searching ? <span className="flex items-center justify-center gap-2"><Spinner />Searching…</span> : children}
+      {searching ? <span className="flex items-center justify-center gap-2"><Spinner />{t('Searching…')}</span> : children}
     </button>
   );
 }
@@ -66,8 +65,8 @@ export function SearchSays({ searching, found, words }) {
   return (
     <div aria-live="polite">
       {searching && <p className="mb-3 text-sm wrap-anywhere text-zinc-300">{searchingFor(words)}</p>}
-      {searching && slow && <p className="mb-3 text-sm text-zinc-300">{SLOW_WORDS}</p>}
-      {!searching && found > 0 && <span className="sr-only">{found === 1 ? '1 result' : `${found} results`}</span>}
+      {searching && slow && <p className="mb-3 text-sm text-zinc-300">{t(SLOW_WORDS)}</p>}
+      {!searching && found > 0 && <span className="sr-only">{tp(found, '{n} result', '{n} results')}</span>}
       {!searching && found === 0 && <p className="text-sm wrap-anywhere text-zinc-400">{nothingFor(words)}</p>}
     </div>
   );

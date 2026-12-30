@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "requestarr"
-version = "0.9.0"
+version = "0.10.0-beta.1"
 description = "Request movies, TV, books and games for your media server, and hear when they're ready"
 license = { text = "GPL-3.0-or-later" }
 classifiers = [
@@ -21,6 +21,8 @@ dependencies = [
     "httpx>=0.29",
     # Profile photos: cropped, shrunk and saved fresh (services/avatars.py).
     "pillow>=12",
+    # Alerts in the browser: encrypted and signed (services/webpush.py).
+    "cryptography>=44",
 ]
 
 [project.optional-dependencies]
@@ -34,8 +36,9 @@ requestarr = "requestarr.main:run"
 
 [tool.hatch.build]
 # The built web UI (vite output) is gitignored but ships inside the wheel:
-# main.py serves it from site-packages/requestarr/static.
-artifacts = ["requestarr/static/**"]
+# main.py serves it from site-packages/requestarr/static. The translation
+# files (requestarr/locales/*.json) are named too, so they always ship.
+artifacts = ["requestarr/static/**", "requestarr/locales/*.json"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["requestarr"]
@@ -46,6 +49,11 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# Test files import shared pytest fixtures (ready, fakes) from other test
+# files and take them as parameters, which F811 reads as a redefinition.
+"tests/**" = ["F811"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

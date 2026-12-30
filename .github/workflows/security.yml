@@ -1,0 +1,118 @@
+name: Security
+
+# Checks only: these never change the app. Copied from Bookend's (itself from
+# The Vault's) and adapted.
+#
+# When they run by themselves: only in the public repository
+# (mrjustinstudio/requestarr). Each job's `if:` says so, the same rule as
+# quality.yml. Anywhere, "Run workflow" runs both.
+# - The package audit: weekly (Monday, so a newly published problem shows up
+#   even when nothing was pushed), and on a push to main or a pull request
+#   that changes the packages. test.yml audits on every push too; this one
+#   catches what's published in between.
+# - CodeQL: weekly only. The public repository doesn't use GitHub's own CodeQL
+#   set-up (checked 2026-12-30: not configured); turning that on as well
+#   would make the two clash.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'frontend/package.json'
+      - 'frontend/package-lock.json'
+      - 'backend/pyproject.toml'
+      - '.github/workflows/security.yml'
+  pull_request:
+    paths:
+      - 'frontend/package.json'
+      - 'frontend/package-lock.json'
+      - 'backend/pyproject.toml'
+      - '.github/workflows/security.yml'
+  schedule:
+    - cron: '47 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: Known vulnerabilities (npm audit + pip-audit)
+    if: github.repository == 'mrjustinstudio/requestarr' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.13.1'
+      - name: npm audit (the website's packages, from package-lock.json)
+        working-directory: frontend
+        run: npm audit --audit-level=moderate
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15'
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+      - name: pip-audit (the server's packages, as the Docker image installs them)
+        run: |
+          python -m venv /tmp/app
+          /tmp/app/bin/pip install --quiet --upgrade pip
+          /tmp/app/bin/pip install --quiet ./backend
+          /tmp/app/bin/pip freeze --exclude-editable | grep -v '^requestarr' > /tmp/app-packages.txt
+          cat /tmp/app-packages.txt
+          python -m pip install --quiet pip-audit
+          # GHSA-rr9w-vmjp-9cg9 (Pillow's ImageMath divide by -1, no fixed
+          # release yet): Requestarr only opens, turns and shrinks profile
+          # photos and never uses ImageMath. The same as test.yml; drop it in
+          # both once Pillow ships a fix.
+          pip-audit --requirement /tmp/app-packages.txt --no-deps --disable-pip --progress-spinner off \
+            --ignore-vuln GHSA-rr9w-vmjp-9cg9
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    # Weekly in the public repository, and by hand anywhere.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'schedule' && github.repository == 'mrjustinstudio/requestarr')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read # the CodeQL action reads this workflow run's details
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [javascript-typescript, python]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          # Left out: anything built, and other people's packages.
+          config: |
+            paths-ignore:
+              - backend/requestarr/static
+              - '**/node_modules'
+              - '**/dist'
+      # The results stay here, not on GitHub's code-scanning page: printed in
+      # the log, and the check fails on any new one. A finding someone
+      # reviewed carries a `# codeql[rule]` (or `// codeql[rule]`) comment,
+      # with the reason above it, on the line above the finding: it's listed
+      # but doesn't fail the check.
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}
+          upload: never
+          upload-database: false
+          output: codeql-results
+      - name: Fail on any finding not marked as reviewed
+        run: python3 .github/scripts/codeql_check.py

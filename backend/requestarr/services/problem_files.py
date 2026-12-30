@@ -140,6 +140,7 @@ def record(p: Problem, names: dict[int, str]) -> dict:
         "reported_by": _name(names, p.user_id),
         "kind": p.kind,
         "title": p.title,
+        "author": p.author,
         "year": p.year,
         "platform": p.platform_name,
         "ids": {k: v for k, v in ids.items() if v is not None},
@@ -160,13 +161,14 @@ def record(p: Problem, names: dict[int, str]) -> dict:
 def _line(r: dict) -> str:
     title = (
         r["title"]
+        + (f" by {r['author']}" if r.get("author") else "")
         + (f" ({r['year']})" if r["year"] else "")
         + (f" ({r['platform']})" if r["platform"] else "")
     )
     bits = [f"#{r['id']}", r["status_label"], r["kind"], title, r["issue_label"]]
     if r["where"]:
         bits.append(r["where"])
-    bits.append(f"by {r['reported_by'] or 'a removed profile'}")
+    bits.append(f"by {r['reported_by'] or 'a deleted user'}")
     bits.append(f"reported {(r['reported_at'] or '')[:10]}")
     out = ["- " + " · ".join(bits)]
     if r["note"]:

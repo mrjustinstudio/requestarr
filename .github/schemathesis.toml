@@ -1,0 +1,10 @@
+# Schemathesis settings for quality.yml's schemathesis job.
+#
+# 502 and 503 are answers Requestarr gives on purpose, not faults:
+# - 503: the app a route needs (Sonarr, Radarr, Bindarr, Arcadarr, TMDB...)
+#   isn't connected yet. Nothing is connected in the throwaway copy.
+# - 502: an outside service the route asked didn't answer or refused. The
+#   copy's wall refuses every connection it starts toward the internet.
+# Every other 5xx (500, 504...) is still a failure.
+[checks.not_a_server_error]
+expected-statuses = ["2xx", "3xx", "4xx", "502", "503"]

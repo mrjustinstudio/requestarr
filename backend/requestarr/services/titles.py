@@ -23,9 +23,10 @@ from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from ..db import SessionLocal
-from ..models import KIND_MOVIE, KIND_TV, OPEN_STATUSES, MediaRequest, SavedList, utcnow
-from . import config, discover, tmdb
+from ..models import KIND_MOVIE, KIND_TV, OPEN_STATUSES, MediaRequest, SavedList, User, utcnow
+from . import config, discover, library, photos, regional, tmdb
 from .arr import ArrError
+from .words import tr
 
 log = logging.getLogger(__name__)
 
@@ -40,7 +41,8 @@ YOUTUBE = "https://www.youtube.com/watch?v="
 _lock = threading.Lock()
 _titles: dict[str, tuple[float, dict]] = {}  # title and person pages, by key
 # Saved-list keys these pages use.
-PREFIXES = ("title:", "person:")
+# Rules (services/routing.py) keep "facts:" and "genres:" the same way.
+PREFIXES = ("title:", "person:", "facts:", "genres:")
 
 
 def _ours():
@@ -77,8 +79,10 @@ def prune() -> None:
         log.exception("Titles: couldn't drop old saved titles")
 
 
-def _key(fp: str, kind: str, tmdb_id: int) -> str:
-    return f"title:{fp}:{kind}:{tmdb_id}"
+def _key(fp: str, kind: str, tmdb_id: int, language: str = regional.DEFAULT_LANGUAGE) -> str:
+    # US English pages keep the key they had before languages came in.
+    own = "" if language == regional.DEFAULT_LANGUAGE else f":{language}"
+    return f"title:{fp}:{kind}:{tmdb_id}{own}"
 
 
 def _year(date: str | None) -> int | None:
@@ -168,6 +172,62 @@ def _tv_crew(raw: dict) -> list[dict]:
     return [{**_person(c), "jobs": ["Creator"]} for c in raw.get("created_by") or [] if c.get("id")]
 
 
+# TMDB's ways to watch (from JustWatch), and the words this page uses.
+WAYS = (("flatrate", "stream"), ("free", "free"), ("ads", "ads"), ("rent", "rent"), ("buy", "buy"))
+WATCH_LINK = "https://www.themoviedb.org/"
+WAY_MAX = 12
+
+
+def _watch(raw: dict) -> dict:
+    """Where to watch it in each country, small enough to keep: the
+    services' ids for each way to watch, and each service's name and logo
+    once."""
+    results = (raw.get("watch/providers") or {}).get("results") or {}
+    providers: dict[str, list] = {}
+    countries: dict[str, dict] = {}
+    if not isinstance(results, dict):
+        return {"providers": providers, "countries": countries}
+    for country, entry in results.items():
+        if country not in regional.REGIONS or not isinstance(entry, dict):
+            continue
+        ways: dict = {}
+        for theirs, ours in WAYS:
+            ids = []
+            listed = [p for p in entry.get(theirs) or [] if isinstance(p, dict)]
+            for p in sorted(listed, key=lambda p: p.get("display_priority") or 999):
+                pid, name = p.get("provider_id"), p.get("provider_name")
+                if not isinstance(pid, int) or not name or pid in ids:
+                    continue
+                providers.setdefault(str(pid), [str(name)[:80], p.get("logo_path")])
+                ids.append(pid)
+            if ids:
+                ways[ours] = ids[:WAY_MAX]
+        if ways:
+            link = entry.get("link")
+            ways["link"] = link if isinstance(link, str) and link.startswith(WATCH_LINK) else None
+            countries[country] = ways
+    return {"providers": providers, "countries": countries}
+
+
+def where_to_watch(item: dict, region: str) -> dict | None:
+    """This country's part of the kept watch list, for the page: None when
+    TMDB lists nowhere to watch it there."""
+    kept = item.pop("watch", None) or {}
+    here = (kept.get("countries") or {}).get(region)
+    if not here:
+        return None
+    names = kept.get("providers") or {}
+
+    def service(pid: int) -> dict:
+        name, path = names.get(str(pid)) or ["", None]
+        return {"id": pid, "name": name, "logo": tmdb.logo(path)}
+
+    out: dict = {"region": region, "link": here.get("link")}
+    for _, ours in WAYS:
+        out[ours] = [service(pid) for pid in here.get(ours) or [] if str(pid) in names]
+    return out
+
+
 def _shape(kind: str, raw: dict) -> dict:
     """What a title page shows from TMDB, without where it stands."""
     movie = kind == KIND_MOVIE
@@ -189,6 +249,7 @@ def _shape(kind: str, raw: dict) -> dict:
         "votes": votes,
         "tmdb_status": raw.get("status") or None,
         "trailer": _trailer(raw),
+        "watch": _watch(raw),
     }
     if out["original_title"] == out["title"]:
         out["original_title"] = None
@@ -229,8 +290,8 @@ def _shape(kind: str, raw: dict) -> dict:
 
 
 def _details(tm: tmdb.Tmdb, fp: str, kind: str, tmdb_id: int) -> dict:
-    """TMDB's part of a title page: kept for a day; the saved copy when TMDB
-    doesn't answer."""
+    """TMDB's part of a title page, in the client's language: kept for a
+    day; the saved copy when TMDB doesn't answer."""
 
     def fetch() -> dict:
         raw = tm.movie(tmdb_id) if kind == KIND_MOVIE else tm.tv(tmdb_id)
@@ -238,7 +299,7 @@ def _details(tm: tmdb.Tmdb, fp: str, kind: str, tmdb_id: int) -> dict:
             raise tmdb.TmdbNotFound("TMDB doesn't know that one.")
         return _shape(kind, raw)
 
-    return kept(_key(fp, kind, tmdb_id), fetch)
+    return kept(_key(fp, kind, tmdb_id, tm.language), fetch)
 
 
 def kept(key: str, fetch: Callable[[], dict]) -> dict:
@@ -270,31 +331,92 @@ def kept(key: str, fetch: Callable[[], dict]) -> dict:
     return data
 
 
-def _asked(db: Session, kind: str, ident: int) -> list[MediaRequest]:
+def _asked(db: Session, kind: str, ident: int, four_k: bool = False) -> list[MediaRequest]:
     col = MediaRequest.tmdb_id if kind == KIND_MOVIE else MediaRequest.tvdb_id
     stmt = select(MediaRequest).where(
-        MediaRequest.kind == kind, col == ident, MediaRequest.status.in_(OPEN_STATUSES)
+        MediaRequest.kind == kind,
+        col == ident,
+        MediaRequest.status.in_(OPEN_STATUSES),
+        MediaRequest.is_4k.is_(four_k),
     )
     return list(db.scalars(stmt))
 
 
+def add_4k(db: Session, user: User, kind: str, item: dict) -> dict:
+    """Where the title stands in 4K, for profiles that can ask for 4K once
+    a 4K Radarr or Sonarr is connected: ``four_k`` is {state, mine} (and its
+    seasons for a show), with the same states as the title's own."""
+    service = config.SERVICE_OF.get(kind)
+    if not service or not user.can("four_k") or kind not in user.kinds or not config.has_4k(db, service):
+        return item
+    ident = item.get("tmdb_id") if kind == KIND_MOVIE else item.get("tvdb_id")
+    if not ident:
+        return item
+    asked = [r for r in _asked(db, kind, ident, True) if not r.redo]
+    out: dict = {"state": "none", "mine": any(r.user_id == user.id for r in asked)}
+    try:
+        have = (discover.movies_in_4k if kind == KIND_MOVIE else discover.shows_in_4k)(db).get(ident)
+    except ArrError as e:
+        out["note"] = str(e)
+        have = None
+    if kind == KIND_MOVIE:
+        if have and have.get("has_file"):
+            out["state"] = "available"
+        elif asked or (have and have.get("monitored")):
+            out["state"] = "requested"
+        item["four_k"] = out
+        return item
+    on = {s["number"]: s for s in (have or {}).get("seasons") or []}
+    wanted = {n for r in asked for n in r.full_seasons}
+    seasons = []
+    for s in item.get("seasons") or []:
+        mine = on.get(s["number"]) or {}
+        state = (
+            "available"
+            if mine.get("complete")
+            else "requested"
+            if mine.get("monitored") or s["number"] in wanted
+            else "none"
+        )
+        seasons.append({"number": s["number"], "state": state})
+    states = {s["state"] for s in seasons}
+    if seasons and states == {"available"}:
+        out["state"] = "available"
+    elif "available" in states:
+        out["state"] = "partial"
+    elif "requested" in states:
+        out["state"] = "requested"
+    out["seasons"] = seasons
+    item["four_k"] = out
+    return item
+
+
 def _movie_state(db: Session, item: dict) -> None:
-    """available (has a file), requested (asked for, or Radarr is looking),
-    or none. server_note says when Radarr couldn't be asked."""
+    """available (has a file, in Radarr or a Plex, Jellyfin or Emby
+    library), requested (asked for, or Radarr is looking), or none.
+    server_note says when Radarr couldn't be asked. ``on_media_only``: only
+    a media server has it, so Radarr can't change it (no better copy, not
+    freed up)."""
     item["state"] = "requested" if _asked(db, KIND_MOVIE, item["tmdb_id"]) else "none"
     item["requestable"] = config.is_ready(config.get_config(db, "radarr"))
+    on_media = library.have_movie(tmdb_id=item["tmdb_id"], imdb_id=item.get("imdb_id"))
     if not item["requestable"]:
-        item["server_note"] = "Radarr isn't connected, so movies can't be requested yet."
+        item["server_note"] = tr("Radarr isn't connected, so movies can't be requested yet.")
+        if on_media:
+            item["state"], item["on_media_only"] = "available", True
         return
     try:
         have = discover._movies_on_server(db).get(item["tmdb_id"])
     except ArrError as e:
         item["server_note"] = str(e)
-        return
+        have = None
     if have and have["has_file"]:
         item["state"] = "available"
+    elif on_media:
+        item["state"], item["on_media_only"] = "available", True
     elif have and have["monitored"]:
         item["state"] = "requested"
+        item["waiting"] = have.get("waiting")
 
 
 def _tv_state(db: Session, item: dict) -> None:
@@ -303,16 +425,32 @@ def _tv_state(db: Session, item: dict) -> None:
     library_seasons: dict[int, dict] = {}
     ready = config.is_ready(config.get_config(db, "sonarr"))
     if not ready:
-        item["server_note"] = "Sonarr isn't connected, so shows can't be requested yet."
+        item["server_note"] = tr("Sonarr isn't connected, so shows can't be requested yet.")
+    show = None
     if item.get("tvdb_id") and ready:
         try:
             show = discover._shows_on_server(db).get(item["tvdb_id"])
         except ArrError as e:
             item["server_note"] = str(e)
-            show = None
-        library_seasons = {s["number"]: s for s in (show or {}).get("seasons") or []}
+        item["waiting"] = (show or {}).get("waiting")
+    library_seasons = {s["number"]: s for s in (show or {}).get("seasons") or []}
+    # Seasons a Plex, Jellyfin or Emby library has episodes of: on the
+    # server once it has as many as TMDB lists (or Sonarr, when it counts).
+    on_media = library.show_seasons(
+        tvdb_id=item.get("tvdb_id"), tmdb_id=item.get("tmdb_id"), imdb_id=item.get("imdb_id")
+    )
+    if on_media:
+        totals = {s["number"]: s.get("episodes") for s in item.get("tmdb_seasons") or []}
+        known = [
+            s | {"episodes": s.get("episodes") or totals.get(s["number"])} for s in library_seasons.values()
+        ] + [
+            {"number": n, "monitored": False, "have": 0, "complete": False, "episodes": totals.get(n)}
+            for n in on_media
+            if n not in library_seasons
+        ]
+        library_seasons = {s["number"]: s for s in library.add_media_seasons(known, on_media)}
     asked = (
-        {n for r in _asked(db, KIND_TV, item["tvdb_id"]) for n in r.season_list}
+        {n for r in _asked(db, KIND_TV, item["tvdb_id"]) if not r.redo for n in r.full_seasons}
         if item.get("tvdb_id")
         else set()
     )
@@ -324,7 +462,11 @@ def _tv_state(db: Session, item: dict) -> None:
                 **s,
                 "complete": bool(have.get("complete")),
                 "monitored": bool(have.get("monitored")),
+                # Episode files on the server (some may be, before it's complete).
+                "have": have.get("have", 0),
                 "requested": s["number"] in asked,
+                # Only a Plex, Jellyfin or Emby library has it.
+                "media": bool(have.get("media")),
             }
         )
         # The same words as search's seasons, for the season picker.
@@ -337,6 +479,8 @@ def _tv_state(db: Session, item: dict) -> None:
             else "none"
         )
     item["seasons"] = seasons
+    if any(s["complete"] for s in seasons) and all(s["media"] for s in seasons if s["complete"]):
+        item["on_media_only"] = True
     if seasons and all(s["complete"] for s in seasons):
         item["state"] = "available"
     elif any(s["complete"] for s in seasons):
@@ -367,39 +511,45 @@ def _tmdb_for_tvdb(tm: tmdb.Tmdb, tvdb_id: int) -> int | None:
     return found[0]
 
 
-def title_by_tvdb(db: Session, tvdb_id: int) -> dict:
+def title_by_tvdb(db: Session, tvdb_id: int, place: regional.Place | None = None) -> dict:
     """A show's title page by its TVDB number (what requests keep)."""
     key = tmdb.get_key(db)
     if not key:
-        raise TitleProblem("Title pages need a TMDB key. An admin adds it in Settings.", 409)
+        raise TitleProblem(tr("Title pages need a TMDB key. An admin adds it in Settings."), 409)
     try:
         with tmdb.Tmdb(key, transport=config.TRANSPORT) as tm:
             tmdb_id = _tmdb_for_tvdb(tm, tvdb_id)
     except tmdb.TmdbError as e:
         raise TitleProblem(str(e), 502) from e
     if not tmdb_id:
-        raise TitleProblem("TMDB doesn't know that show.", 404)
-    return title(db, KIND_TV, tmdb_id)
+        raise TitleProblem(tr("TMDB doesn't know that show."), 404)
+    return title(db, KIND_TV, tmdb_id, place)
 
 
-def title(db: Session, kind: str, tmdb_id: int) -> dict:
-    """A title page for a movie or show by its TMDB number."""
+def title(db: Session, kind: str, tmdb_id: int, place: regional.Place | None = None) -> dict:
+    """A title page for a movie or show by its TMDB number, in the place's
+    language, with where to watch it in its country (place: the server's
+    when not given)."""
+    place = place or regional.server_place(db)
     if kind not in (KIND_MOVIE, KIND_TV):
-        raise TitleProblem("Title pages are for movies and shows.", 404)
+        raise TitleProblem(tr("Title pages are for movies and shows."), 404)
     key = tmdb.get_key(db)
     if not key:
-        raise TitleProblem("Title pages need a TMDB key. An admin adds it in Settings.", 409)
+        raise TitleProblem(tr("Title pages need a TMDB key. An admin adds it in Settings."), 409)
     try:
-        with tmdb.Tmdb(key, transport=config.TRANSPORT) as tm:
+        with tmdb.Tmdb(key, transport=config.TRANSPORT, language=place.language) as tm:
             item = dict(_details(tm, discover._fingerprint(key), kind, tmdb_id))
     except tmdb.TmdbNotFound as e:
-        raise TitleProblem("TMDB doesn't know that title.", 404) from e
+        raise TitleProblem(tr("TMDB doesn't know that title."), 404) from e
     except tmdb.TmdbError as e:
         raise TitleProblem(str(e), 502) from e
     # Lists are copied so the kept copy isn't changed by the state below.
     item["tmdb_seasons"] = [dict(s) for s in item.get("tmdb_seasons") or []]
+    item["cast"] = [dict(c) for c in item.get("cast") or []]
+    item["where_to_watch"] = where_to_watch(item, place.region)
     if kind == KIND_MOVIE:
         _movie_state(db, item)
     else:
         _tv_state(db, item)
+    photos.fill_cast(db, item)
     return item

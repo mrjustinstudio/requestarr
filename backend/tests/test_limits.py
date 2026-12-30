@@ -111,10 +111,19 @@ def test_says_when_the_next_request_frees_up(db):
 def test_window_defaults_to_a_week_and_unknown_kinds_are_refused(db):
     assert limits.get_policy(db) == {
         "days": 7,
-        "defaults": {"movie": None, "tv": None, "book": None, "game": None, "comic": None},
+        "defaults": {
+            "movie": None,
+            "tv": None,
+            "book": None,
+            "game": None,
+            "comic": None,
+            "music": None,
+            "manga": None,
+        },
+        "better_per_day": 3,
     }
     with pytest.raises(ValueError):
-        limits.check(db, _user(db), "music", now=NOW)
+        limits.check(db, _user(db), "podcast", now=NOW)
 
 
 # --- the API -----------------------------------------------------------------
@@ -125,11 +134,28 @@ def test_admin_sets_server_defaults(admin_client):
     assert r.status_code == 200, r.text
     assert r.json() == {
         "days": 14,
-        "defaults": {"movie": 10, "tv": 5, "book": None, "game": None, "comic": None},
+        "defaults": {
+            "movie": 10,
+            "tv": 5,
+            "book": None,
+            "game": None,
+            "comic": None,
+            "music": None,
+            "manga": None,
+        },
+        "better_per_day": 3,
     }
     # Kinds left out keep their value; null clears one.
     r = admin_client.put("/api/settings/limits", json={"days": 7, "defaults": {"tv": None}})
-    assert r.json()["defaults"] == {"movie": 10, "tv": None, "book": None, "game": None, "comic": None}
+    assert r.json()["defaults"] == {
+        "movie": 10,
+        "tv": None,
+        "book": None,
+        "game": None,
+        "comic": None,
+        "music": None,
+        "manga": None,
+    }
     assert admin_client.get("/api/settings/limits").json()["days"] == 7
 
 
@@ -139,7 +165,7 @@ def test_admin_sets_server_defaults(admin_client):
         {"days": 0},
         {"days": 400},
         {"days": 7, "defaults": {"movie": -1}},
-        {"days": 7, "defaults": {"music": 1}},
+        {"days": 7, "defaults": {"podcast": 1}},
     ],
 )
 def test_server_defaults_are_checked(admin_client, body):
@@ -155,10 +181,26 @@ def test_only_admins_see_or_change_server_limits(app, admin_client):
 
 def test_profile_limits_are_set_changed_and_cleared(admin_client):
     u = make_user(admin_client, "kid", "kid password 1", limits={"movie": 3, "game": 0})
-    assert u["limits"] == {"movie": 3, "tv": None, "book": None, "game": 0, "comic": None}
+    assert u["limits"] == {
+        "movie": 3,
+        "tv": None,
+        "book": None,
+        "game": 0,
+        "comic": None,
+        "music": None,
+        "manga": None,
+    }
     r = admin_client.patch(f"/api/users/{u['id']}", json={"limits": {"movie": None, "book": 2}})
     assert r.status_code == 200, r.text
-    assert r.json()["limits"] == {"movie": None, "tv": None, "book": 2, "game": 0, "comic": None}
+    assert r.json()["limits"] == {
+        "movie": None,
+        "tv": None,
+        "book": 2,
+        "game": 0,
+        "comic": None,
+        "music": None,
+        "manga": None,
+    }
     assert admin_client.patch(f"/api/users/{u['id']}", json={"limits": {"tv": -2}}).status_code == 422
 
 
@@ -207,6 +249,8 @@ def test_an_older_database_gets_the_limit_columns():
                 "INSERT INTO users (id, username_key, username, password_hash, role) VALUES (1, 'a', 'a', 'x', 'user')"
             )
         )
+        # From before schema versions were kept.
+        conn.exec_driver_sql("PRAGMA user_version = 0")
     init_db()
     cols = {c["name"] for c in inspect(engine).get_columns("users")}
     assert {"limit_movie", "limit_tv", "limit_book", "limit_game"} <= cols

@@ -1,14 +1,18 @@
 @import 'tailwindcss';
 
 /* Tailwind 3's colours for the families this app uses, so the update to
- * Tailwind 4 (whose palette is brighter) leaves every colour as it was. */
+ * Tailwind 4 (whose palette is brighter) leaves every colour as it was.
+ * One change: zinc-500 is a lighter grey than Tailwind's #71717a, so the
+ * faint text it colours reads at 4.5:1 or more (WCAG AA) even on the
+ * raised zinc-800 boxes. The light theme further down swaps these values
+ * for its own. */
 @theme {
   --color-zinc-50: #fafafa;
   --color-zinc-100: #f4f4f5;
   --color-zinc-200: #e4e4e7;
   --color-zinc-300: #d4d4d8;
   --color-zinc-400: #a1a1aa;
-  --color-zinc-500: #71717a;
+  --color-zinc-500: #8e8e97;
   --color-zinc-600: #52525b;
   --color-zinc-700: #3f3f46;
   --color-zinc-800: #27272a;
@@ -58,6 +62,50 @@
   --color-gray-800: #1f2937;
   --color-gray-900: #111827;
   --color-gray-950: #030712;
+
+  /* The main button's fill and its hover, the same in both themes (black
+   * text on both), and the outline of a text box: 3:1 or more against the
+   * card and the page, so a box can be seen without its label. */
+  --color-fill: #f59e0b;
+  --color-fill-hover: #fbbf24;
+  --color-field-line: #6b6b74;
+}
+
+/* The light theme: the same classes, with every colour swapped for a light
+ * one, so a page needs no light-only classes. Greys turn around (zinc-950,
+ * the page, becomes near-white; zinc-100, the text, near-black), and the
+ * amber, green, red and blue used for words become dark enough to read on
+ * white at 4.5:1 or more (WCAG AA). Fills that carry black text (the main
+ * button, the alert dot) stay as they are. theme.js puts data-theme on
+ * <html> before the page draws: the choice on My account, or the device's
+ * own setting. */
+@layer base {
+  :root[data-theme='light'] {
+    color-scheme: light;
+    --color-zinc-50: #09090b;
+    --color-zinc-100: #18181b;
+    --color-zinc-200: #27272a;
+    --color-zinc-300: #3f3f46;
+    --color-zinc-400: #52525b;
+    --color-zinc-500: #62626b;
+    --color-zinc-600: #a1a1aa;
+    --color-zinc-700: #d4d4d8;
+    --color-zinc-800: #e4e4e7;
+    --color-zinc-900: #ffffff;
+    --color-zinc-950: #f4f4f5;
+    --color-amber-200: #78350f;
+    --color-amber-300: #92400e;
+    --color-amber-400: #92400e;
+    --color-amber-950: #fef3c7;
+    --color-emerald-300: #065f46;
+    --color-emerald-400: #047857;
+    --color-emerald-900: #d1fae5;
+    --color-red-300: #991b1b;
+    --color-red-400: #b91c1c;
+    --color-red-950: #fee2e2;
+    --color-sky-300: #0369a1;
+    --color-field-line: #85858e;
+  }
 }
 
 /* Tailwind 4 changed a few defaults; these keep the look Tailwind 3 had:
@@ -98,8 +146,9 @@
   }
 }
 
-/* Dark controls everywhere: scrollbars, drop-downs, date pickers and
- * checkboxes use the browser's dark look, so no white strips. */
+/* Dark controls everywhere in the dark theme: scrollbars, drop-downs, date
+ * pickers and checkboxes use the browser's dark look, so no white strips.
+ * The light theme above sets them light. */
 @layer base {
   :root {
     color-scheme: dark;
@@ -161,22 +210,50 @@
 
 @layer components {
   .field {
-    @apply w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-hidden;
+    @apply w-full rounded-md border border-field-line bg-zinc-900 px-3 py-2 text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-hidden;
   }
   .btn {
-    @apply rounded-md bg-amber-500 px-4 py-2 font-medium text-zinc-950 hover:bg-amber-400 disabled:opacity-50;
+    @apply rounded-md bg-fill px-4 py-2 font-medium text-black hover:bg-fill-hover disabled:opacity-50;
   }
   .btn-quiet {
     @apply rounded-md border border-zinc-700 px-3 py-1.5 text-sm text-zinc-200 hover:bg-zinc-800 disabled:opacity-50;
   }
+  /* A dialog's button for something that can't be undone. */
+  .btn-danger {
+    @apply rounded-md bg-red-700 px-4 py-2 font-medium text-white hover:bg-red-600 disabled:opacity-50;
+  }
   .card {
     @apply rounded-lg border border-zinc-800 bg-zinc-900 p-5;
+  }
+  /* Every button kind is at least 36 px high on a desktop and 44 px on a
+   * phone or touch screen (DESIGN-RULES A1.6), links that look like
+   * buttons too. A page's own size (h-10) still wins when it's bigger. */
+  .btn,
+  .btn-quiet,
+  .btn-danger,
+  .btn-card {
+    min-height: 2.25rem;
+  }
+  a.btn,
+  a.btn-quiet,
+  a.btn-card {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  @media (max-width: 767px), (pointer: coarse) {
+    .btn,
+    .btn-quiet,
+    .btn-danger,
+    .btn-card {
+      min-height: 44px;
+    }
   }
   /* The button under a poster or on a result card: dark with an amber
    * outline, filling amber on hover, so a page of posters isn't a wall of
    * amber. A page's own main button (a title page's Request) stays .btn. */
   .btn-card {
-    @apply rounded-md border border-amber-500/70 bg-zinc-900 px-4 py-2 font-medium text-amber-300 hover:border-amber-400 hover:bg-amber-500 hover:text-zinc-950 disabled:opacity-50 disabled:hover:border-amber-500/70 disabled:hover:bg-zinc-900 disabled:hover:text-amber-300;
+    @apply rounded-md border border-amber-500/70 bg-zinc-900 px-4 py-2 font-medium text-amber-300 hover:border-amber-400 hover:bg-fill hover:text-black disabled:opacity-50 disabled:hover:border-amber-500/70 disabled:hover:bg-zinc-900 disabled:hover:text-amber-300;
   }
 
   /* Posters grow with the room their row or grid has: 100cqw is the width
@@ -238,5 +315,73 @@
   /* The row's arrows sit over the middle of the pictures. */
   .poster-arrow {
     top: calc(var(--poster-w) * 0.75 - 1.375rem);
+  }
+}
+
+/* Status badges (components/StatusBadge.jsx), as in the approved mock-up:
+ * a pill with an icon and a word, its colours set inline per stage. On a
+ * poster it sits at the top left with a shadow. Searching's dot pulses
+ * unless the device asks for less motion. A download's bar fills teal,
+ * lighter in the dark theme. */
+@layer components {
+  .status-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    width: max-content;
+    max-width: 100%;
+    padding: 4px 9px 4px 7px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.2;
+  }
+  .status-badge svg {
+    width: 13px;
+    height: 13px;
+    flex: none;
+  }
+  .status-badge-over {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    z-index: 1;
+    max-width: calc(100% - 16px);
+    box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
+  }
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    flex: none;
+    border-radius: 50%;
+    background: #fff;
+    animation: status-pulse 1.2s ease-in-out infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .status-dot {
+      animation: none;
+    }
+  }
+  .status-bar {
+    height: 6px;
+    overflow: hidden;
+    border-radius: 3px;
+    background: var(--color-zinc-800);
+  }
+  .status-bar > i {
+    display: block;
+    height: 100%;
+    border-radius: 3px;
+    background: #22b8d6;
+  }
+  :root[data-theme='light'] .status-bar > i {
+    background: #0e7490;
+  }
+}
+
+@keyframes status-pulse {
+  50% {
+    opacity: 0.25;
+    transform: scale(0.7);
   }
 }

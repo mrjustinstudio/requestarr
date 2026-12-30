@@ -24,11 +24,20 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import KIND_MOVIE, KIND_TV, OPEN_STATUSES, MediaRequest, User
-from . import config, discover, followers, titles, tmdb
+from . import config, discover, followers, photos, regional, search_cache, titles, tmdb
 from .arr import ArrError
 from .titles import TitleProblem
+from .words import keep, tr
 
-GROUPS = (("acting", "Acting"), ("directing", "Directing"), ("writing", "Writing"), ("crew", "Other work"))
+GROUPS = (
+    ("acting", keep("Acting")),
+    ("directing", keep("Directing")),
+    ("writing", keep("Writing")),
+    ("crew", keep("Other work")),
+)
+# Group titles are kept in English with the page and put in the reader's
+# language as the page is sent.
+GROUP_TITLES = dict(GROUPS)
 SKIP_GENRES = {10763, 10767}  # TMDB's News and Talk
 SKIP_JOBS = {"Thanks", "Special Thanks", "In Memory Of"}
 GROUP_MAX = 500
@@ -36,8 +45,9 @@ TVDB_LOOKUPS = 100
 SEARCH_MAX = 20
 
 
-def _key(fp: str, person_id: int) -> str:
-    return f"person:{fp}:{person_id}"
+def _key(fp: str, person_id: int, language: str = regional.DEFAULT_LANGUAGE) -> str:
+    own = "" if language == regional.DEFAULT_LANGUAGE else f":{language}"
+    return f"person:{fp}:{person_id}{own}"
 
 
 def _group(c: dict) -> str | None:
@@ -165,7 +175,7 @@ def _mark(db: Session, tm: tmdb.Tmdb, page: dict) -> None:
 
     movies = [i for i in items if i["kind"] == KIND_MOVIE]
     shows = [i for i in items if i["kind"] == KIND_TV]
-    on_server = library("radarr", discover._movies_on_server) if movies else {}
+    on_server = library("radarr", discover.movies_available) if movies else {}
     asked = set(
         db.scalars(
             select(MediaRequest.tmdb_id).where(
@@ -179,11 +189,12 @@ def _mark(db: Session, tm: tmdb.Tmdb, page: dict) -> None:
             i["state"] = "available"
         elif have.get("monitored") or i["tmdb_id"] in asked:
             i["state"] = "requested"
+            i["waiting"] = have.get("waiting")
         else:
             i["state"] = "none"
 
     if shows:
-        library_shows = library("sonarr", discover._shows_on_server)
+        library_shows = library("sonarr", discover.shows_available)
         tvdb = _tvdb_numbers(tm, list(dict.fromkeys(i["tmdb_id"] for i in shows)))
         asked_tv = set(
             db.scalars(
@@ -200,18 +211,39 @@ def _mark(db: Session, tm: tmdb.Tmdb, page: dict) -> None:
             if not i["tvdb_id"]:  # Sonarr can't take it
                 i["state"] = "none"
                 continue
-            seasons = (library_shows.get(i["tvdb_id"]) or {}).get("seasons") or []
+            have = library_shows.get(i["tvdb_id"]) or {}
+            seasons = have.get("seasons") or []
             i["state"] = _show_state(seasons, i["tvdb_id"] in asked_tv)
+            if have.get("media_only") and i["state"] == "available":
+                i["state"] = "partial"  # only the seasons a library has are known
+            i["waiting"] = have.get("waiting")
     page["server_note"] = " ".join(notes) or None
+
+
+def _only_set_up(db: Session, page: dict) -> None:
+    """Movies only when Radarr is connected, shows only with Sonarr: kinds
+    nobody can ask for aren't listed."""
+    ready = {KIND_MOVIE: _ready(db, "radarr"), KIND_TV: _ready(db, "sonarr")}
+    groups = []
+    for g in page["credits"]:
+        items = [i for i in g["items"] if ready.get(i["kind"])]
+        if items:
+            groups.append({**g, "count": g["count"] - (len(g["items"]) - len(items)), "items": items})
+    page["credits"] = groups
+
+
+def _ready(db: Session, service: str) -> bool:
+    return config.is_ready(config.get_config(db, service))
 
 
 def person(db: Session, user: User, person_id: int) -> dict:
     """A person page by their TMDB number."""
     key = tmdb.get_key(db)
     if not key:
-        raise TitleProblem("People pages need a TMDB key. An admin adds it in Settings.", 409)
+        raise TitleProblem(tr("People pages need a TMDB key. An admin adds it in Settings."), 409)
 
-    with tmdb.Tmdb(key, transport=config.TRANSPORT) as tm:
+    place = regional.for_user(db, user)
+    with tmdb.Tmdb(key, transport=config.TRANSPORT, language=place.language) as tm:
 
         def fetch() -> dict:
             raw = tm.person(person_id)
@@ -220,28 +252,43 @@ def person(db: Session, user: User, person_id: int) -> dict:
             return _shape(raw)
 
         try:
-            page = copy.deepcopy(titles.kept(_key(discover._fingerprint(key), person_id), fetch))
+            page = copy.deepcopy(
+                titles.kept(_key(discover._fingerprint(key), person_id, place.language), fetch)
+            )
         except tmdb.TmdbNotFound as e:
-            raise TitleProblem("TMDB doesn't know that person.", 404) from e
+            raise TitleProblem(tr("TMDB doesn't know that person."), 404) from e
         except tmdb.TmdbError as e:
             raise TitleProblem(str(e), 502) from e
+        for group in page["credits"]:
+            if group["id"] in GROUP_TITLES:
+                group["title"] = tr(GROUP_TITLES[group["id"]])
+        _only_set_up(db, page)
         _mark(db, tm, page)
+    photos.fill_person(db, page)
     # Yours or someone else's request, for movies. Shows open their title
-    # page to pick seasons, which says the same per season.
+    # page to pick seasons, which says the same per season; here they only
+    # get their status badge.
     movies = [i for g in page["credits"] for i in g["items"] if i["kind"] == KIND_MOVIE]
     followers.mark(db, user, KIND_MOVIE, movies)
+    shows = [i for g in page["credits"] for i in g["items"] if i["kind"] == KIND_TV]
+    for show, marked in zip(shows, followers.mark(db, user, KIND_TV, [dict(s) for s in shows]), strict=True):
+        show["badge"], show["request_ids"] = marked["badge"], marked["request_ids"]
+        show.pop("waiting", None)
     return page
 
 
-def search(db: Session, query: str) -> list[dict]:
+def search(db: Session, query: str, place: regional.Place | None = None) -> list[dict]:
     """People whose name matches, most known first, with what they're
-    known for."""
+    known for (named in the place's language)."""
     key = tmdb.get_key(db)
     if not key:
-        raise TitleProblem("Searching for people needs a TMDB key. An admin adds it in Settings.", 409)
+        raise TitleProblem(tr("Searching for people needs a TMDB key. An admin adds it in Settings."), 409)
+    language = (place or regional.server_place(db)).language
     try:
-        with tmdb.Tmdb(key, transport=config.TRANSPORT) as tm:
-            found = tm.search_people(query)
+        with tmdb.Tmdb(key, transport=config.TRANSPORT, language=language) as tm:
+            found = search_cache.fetch(
+                "person", (search_cache.words(query), language), lambda: tm.search_people(query)
+            )
     except tmdb.TmdbError as e:
         raise TitleProblem(str(e), 502) from e
     out = []

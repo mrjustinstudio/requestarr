@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import httpx
 
-TMDB_KEY = "tmdb-key-0123456789abcdef"
+TMDB_KEY = "tttttttttttttttttttttttt"
 TMDB_TOKEN = "eyJhbGciOiJIUzI1NiJ9.fake-read-token"
 
 MOVIES = [
@@ -40,6 +40,40 @@ MOVIE_DETAILS = {
         "vote_count": 26000,
         "imdb_id": "tt0133093",
         "status": "Released",
+        "watch/providers": {
+            "results": {
+                "US": {
+                    "link": "https://www.themoviedb.org/movie/603-the-matrix/watch?locale=US",
+                    "flatrate": [
+                        {
+                            "provider_id": 384,
+                            "provider_name": "Max",
+                            "logo_path": "/max.jpg",
+                            "display_priority": 2,
+                        },
+                        {
+                            "provider_id": 8,
+                            "provider_name": "Netflix",
+                            "logo_path": "/nf.jpg",
+                            "display_priority": 1,
+                        },
+                    ],
+                    "rent": [
+                        {
+                            "provider_id": 2,
+                            "provider_name": "Apple TV",
+                            "logo_path": "/atv.jpg",
+                            "display_priority": 4,
+                        }
+                    ],
+                },
+                "DE": {
+                    "link": "https://evil.example/steal",
+                    "flatrate": [{"provider_id": 8, "provider_name": "Netflix", "logo_path": "/nf.jpg"}],
+                },
+                "ZZ": {"flatrate": [{"provider_id": 9, "provider_name": "Nowhere TV"}]},
+            }
+        },
         "credits": {
             "cast": [
                 {"id": 2975, "name": "Laurence Fishburne", "character": "Morpheus", "order": 1},
@@ -284,10 +318,35 @@ TV_DETAILS = {
 }
 
 
+# What TMDB says in Spanish (language=es-ES).
+SPANISH = {603: {"title": "Matrix", "overview": "Un hacker descubre cómo es el mundo de verdad."}}
+
+# What routing rules look at: original languages, keywords (append
+# keywords), the genre lists and keyword search.
+ORIGINAL_LANGUAGE = {603: "en", 604: "en", 1396: "en", 1399: "en"}
+KEYWORDS = {
+    603: [{"id": 310, "name": "artificial intelligence"}, {"id": 4565, "name": "dystopia"}],
+    1396: [{"id": 210024, "name": "anime"}],
+}
+GENRE_LISTS = {
+    "movie": [
+        {"id": 28, "name": "Action"},
+        {"id": 16, "name": "Animation"},
+        {"id": 878, "name": "Science Fiction"},
+    ],
+    "tv": [{"id": 16, "name": "Animation"}, {"id": 18, "name": "Drama"}],
+}
+SEARCH_KEYWORDS = [{"id": 210024, "name": "anime"}, {"id": 287501, "name": "anime adaptation"}]
+
+
 class FakeTmdb:
     def __init__(self):
         self.calls: list[str] = []
+        # Every request's query, with its path (language, region).
+        self.queries: list[tuple[str, dict]] = []
         self.down = False
+        # Episodes not out yet, as (tmdb id, season, episode).
+        self.unaired: set[tuple[int, int, int]] = set()
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         if self.down:
@@ -298,14 +357,26 @@ class FakeTmdb:
             return httpx.Response(401, json={"status_code": 7, "status_message": "Invalid API key"})
         path = request.url.path.removeprefix("/3")
         self.calls.append(path)
+        self.queries.append((path, dict(q)))
         if path == "/authentication":
             return httpx.Response(200, json={"success": True, "status_code": 1})
         if path in ("/trending/movie/week", "/movie/popular"):
             page = int(q.get("page", "1"))
             results = MOVIES if path.startswith("/trending") else list(reversed(MOVIES))
+            if path == "/movie/popular" and q.get("region") == "DE":
+                results = [MOVIES[1]]  # what's popular in Germany
+            if q.get("language") == "es-ES":
+                results = [m | SPANISH.get(m["id"], {}) for m in results]
             return httpx.Response(200, json={"page": page, "results": results if page == 1 else []})
         if path in ("/trending/tv/week", "/tv/popular"):
             return httpx.Response(200, json={"page": 1, "results": SHOWS})
+        if path in ("/discover/movie", "/discover/tv"):
+            # Only the anime keyword is asked for: what's under it here.
+            assert q.get("with_keywords") == "210024", q
+            listed = MOVIES if path.endswith("movie") else SHOWS
+            hits = [t for t in listed if any(k["id"] == 210024 for k in KEYWORDS.get(t["id"], []))]
+            page = int(q.get("page", "1"))
+            return httpx.Response(200, json={"page": page, "results": hits if page == 1 else []})
         parts = path.strip("/").split("/")
         if len(parts) == 2 and parts[0] == "person" and parts[1].isdigit():
             found = PEOPLE.get(int(parts[1]))
@@ -315,11 +386,40 @@ class FakeTmdb:
         if path == "/search/person":
             hits = SEARCH_PEOPLE if "keanu" in q.get("query", "").lower() else []
             return httpx.Response(200, json={"page": 1, "results": hits})
+        if len(parts) == 3 and parts[0] == "genre" and parts[2] == "list":
+            return httpx.Response(200, json={"genres": GENRE_LISTS.get(parts[1], [])})
+        if path == "/search/keyword":
+            hits = [k for k in SEARCH_KEYWORDS if q.get("query", "").lower() in k["name"]]
+            return httpx.Response(200, json={"page": 1, "results": hits})
         if len(parts) == 2 and parts[1].isdigit() and parts[0] in ("movie", "tv"):
             details = (MOVIE_DETAILS if parts[0] == "movie" else TV_DETAILS).get(int(parts[1]))
             if details is None:
                 return httpx.Response(404, json={"status_code": 34, "status_message": "Not found."})
+            if parts[0] == "movie" and q.get("language") == "es-ES":
+                details = details | SPANISH.get(details["id"], {})
+            if "keywords" in q.get("append_to_response", ""):
+                words = KEYWORDS.get(details["id"], [])
+                details = details | {
+                    "original_language": ORIGINAL_LANGUAGE.get(details["id"]),
+                    "keywords": {"keywords": words} if parts[0] == "movie" else {"results": words},
+                }
             return httpx.Response(200, json=details)
+        if len(parts) == 4 and parts[0] == "tv" and parts[2] == "season" and parts[1].isdigit():
+            tid, n = int(parts[1]), int(parts[3])
+            season = next(
+                (s for s in (TV_DETAILS.get(tid) or {}).get("seasons", []) if s["season_number"] == n), None
+            )
+            if season is None:
+                return httpx.Response(404, json={"status_code": 34, "status_message": "Not found."})
+            eps = [
+                {
+                    "episode_number": e,
+                    "name": f"Chapter {e}",
+                    "air_date": "2099-01-01" if (tid, n, e) in self.unaired else f"{2007 + n}-02-{e:02d}",
+                }
+                for e in range(1, season["episode_count"] + 1)
+            ]
+            return httpx.Response(200, json={"season_number": n, "episodes": eps})
         if path.startswith("/tv/") and path.endswith("/external_ids"):
             tid = int(path.split("/")[2])
             if tid not in TVDB:

@@ -5,4 +5,4 @@ contact_links:
     about: Install, connecting apps, email alerts, moving from Ombi and help.
   - name: Security problem
     url: https://github.com/mrjustinstudio/requestarr/blob/main/SECURITY.md
-    about: Please report these by email, not in an issue.
+    about: Please report these privately (Security > Report a vulnerability, or by email), not in an issue.

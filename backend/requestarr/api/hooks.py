@@ -10,11 +10,20 @@ from sqlalchemy.orm import Session
 
 from ..db import get_session
 from ..services import config, discover, tracking
+from .common import OWN_SIZE_CHECK
 
 router = APIRouter(prefix="/hooks", tags=["hooks"])
 
 
-@router.api_route("/{service}", methods=["POST", "PUT"], status_code=202, include_in_schema=False)
+# What Radarr or Sonarr sends is never read, so its size doesn't matter: a
+# whole-series import from Sonarr can be over 1 MB.
+@router.api_route(
+    "/{service}",
+    methods=["POST", "PUT"],
+    status_code=202,
+    include_in_schema=False,
+    max_body_size=OWN_SIZE_CHECK,
+)
 def hook(
     service: str,
     background: BackgroundTasks,

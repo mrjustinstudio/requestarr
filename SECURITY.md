@@ -2,14 +2,28 @@
 
 ## Reporting a problem
 
-Please don't report security problems in public issues. Email **hello@mrjustin.studio** with:
+Please report security problems privately, not in a public issue, either way:
+
+- on GitHub: the repository's **Security** tab, then **Report a vulnerability**
+  ([open the form](https://github.com/mrjustinstudio/requestarr/security/advisories/new));
+- or by email to **hello@mrjustin.studio**.
+
+Please include:
 
 1. What the problem is, and what someone could do with it.
-2. The steps to show it, and the Requestarr version (at the bottom of the Settings page).
+2. The steps to show it, and the Requestarr version (System > Status, under About, or the image tag
+   you run).
 3. How you'd like to be credited, if at all.
 
 You'll get an answer within a week. Once a fix is out, the release notes say what was fixed and
 thank you, unless you'd rather not be named.
+
+## Published notices
+
+- 0.9.1: [GHSA-fqw9-fpvj-m525](https://github.com/mrjustinstudio/requestarr/security/advisories/GHSA-fqw9-fpvj-m525)
+  (requests of any size were read into memory). Fixed in 0.9.1; update to it or later.
+
+All notices: [Security advisories](https://github.com/mrjustinstudio/requestarr/security/advisories).
 
 ## Supported versions
 

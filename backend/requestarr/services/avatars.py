@@ -16,6 +16,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 from ..config import settings
 from ..models import User
+from .words import tr
 
 # The built-in pictures. The apps draw them (an emoji on a coloured circle);
 # the server only needs the names.
@@ -57,13 +58,13 @@ def photo_path(user_id: int) -> Path:
 def make_photo(data: bytes) -> bytes:
     """The uploaded picture as a fresh 256x256 WebP, or PhotoError."""
     if len(data) > MAX_BYTES:
-        raise PhotoError("That picture is too big. Use one under 10 MB.")
+        raise PhotoError(tr("That picture is too big. Use one under 10 MB."))
     try:
         with Image.open(io.BytesIO(data)) as im:
             if im.format not in FORMATS:
-                raise PhotoError("Use a JPEG, PNG or WebP picture.")
+                raise PhotoError(tr("Use a JPEG, PNG or WebP picture."))
             if im.width * im.height > MAX_PIXELS:
-                raise PhotoError("That picture is too big. Use a smaller one.")
+                raise PhotoError(tr("That picture is too big. Use a smaller one."))
             im = ImageOps.exif_transpose(im)
             im = im.convert("RGBA" if "A" in im.getbands() else "RGB")
             side = min(im.size)
@@ -76,7 +77,7 @@ def make_photo(data: bytes) -> bytes:
     except PhotoError:
         raise
     except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError) as e:
-        raise PhotoError("That file isn't a picture Requestarr can use.") from e
+        raise PhotoError(tr("That file isn't a picture Requestarr can use.")) from e
 
 
 def save_photo(user: User, data: bytes) -> None:
@@ -98,7 +99,7 @@ def remove_photo(user_id: int) -> None:
 def set_picture(user: User, name: str | None) -> None:
     """A built-in picture, or None for no picture. Any photo goes."""
     if name is not None and name not in PICTURES:
-        raise PhotoError("There's no such picture.")
+        raise PhotoError(tr("There's no such picture."))
     remove_photo(user.id)
     user.avatar = name
 

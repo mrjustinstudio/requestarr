@@ -96,7 +96,7 @@ def test_a_key_opens_nothing_else(app, ready, key):
 def test_whose_request(app, ready, key):
     assert ready.post("/api/service/requests", json=ZELDA, headers=vault(ready, key, None)).status_code == 422
     r = ready.post("/api/service/requests", json=ZELDA, headers=vault(ready, key, "Nobody"))
-    assert r.status_code == 404 and r.json()["detail"] == "No Requestarr profile named Nobody."
+    assert r.status_code == 404 and r.json()["detail"] == "No Requestarr user named Nobody."
     u = make_user(ready, "gone", "gone password 1", must_change_password=False)
     ready.patch(f"/api/users/{u['id']}", json={"is_active": False})
     assert (

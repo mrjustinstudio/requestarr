@@ -1,0 +1,10 @@
+# ZAP baseline rules for Requestarr (.github/workflows/quality.yml).
+# A rule not listed here is a warning, and any warning fails the check.
+# INFO keeps a rule in the report without failing it: only for notes, never for a risk.
+# Each line: the rule's number, a tab, IGNORE / INFO / WARN / FAIL, a tab, (its name and why).
+10049	INFO	(Storable and Cacheable Content: a note on what a browser may keep; the API says no-store)
+10109	INFO	(Modern Web Application: a note that the site is a JavaScript app)
+10096	INFO	(Timestamp Disclosure: numbers inside the built JavaScript that look like times)
+10027	INFO	(Suspicious Comments: words such as select or debug inside the built JavaScript; read the report when it changes)
+10111	INFO	(Authentication Request Identified: a note for a scanner's sign-in set-up that POST /api/auth/login carries a user name and password. It is the sign-in form itself, not a fault)
+2	INFO	(Private IP disclosure: the only private address in the pages is 192.168.1.10, the made-up example in the Connections address boxes)

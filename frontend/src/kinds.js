@@ -1,12 +1,18 @@
-export const KINDS = ['movie', 'tv', 'book', 'game', 'comic'];
+import { N, labels, t } from './i18n.js';
+import { dateTimeText } from './dates.js';
+import { albumPath, artistPath } from './music.js';
 
-export const KIND_LABEL = {
-  movie: 'Movies',
-  tv: 'TV seasons',
-  book: 'Books',
-  game: 'Games',
-  comic: 'Comics',
-};
+export const KINDS = ['movie', 'tv', 'book', 'game', 'comic', 'music', 'manga'];
+
+export const KIND_LABEL = labels({
+  movie: N('Movies'),
+  tv: N('TV seasons'),
+  book: N('Books'),
+  game: N('Games'),
+  comic: N('Comics'),
+  music: N('Music'),
+  manga: N('Manga'),
+});
 
 // Number inputs: blank means "no number" (null), anything else a whole number.
 export function toLimit(raw) {
@@ -21,40 +27,47 @@ export function fromLimit(value) {
 }
 
 export function shortDate(iso) {
-  return new Date(iso).toLocaleString(undefined, {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
+  return dateTimeText(iso);
 }
 
 export function describeLimit(row) {
-  if (row.limit === null) return 'No limit';
-  if (row.limit === 0) return "Your profile can't request these";
-  const period = row.days === 1 ? 'day' : `${row.days} days`;
-  let text = `${row.remaining} of ${row.limit} left (every ${period})`;
-  if (row.remaining === 0 && row.next_free_at) text += ` · next one ${shortDate(row.next_free_at)}`;
+  if (row.limit === null) return t('No limit');
+  if (row.limit === 0) return t("Your account can't request these");
+  let text =
+    row.days === 1
+      ? t('{remaining} of {limit} left (every day)', { remaining: row.remaining, limit: row.limit })
+      : t('{remaining} of {limit} left (every {days} days)', {
+          remaining: row.remaining,
+          limit: row.limit,
+          days: row.days,
+        });
+  if (row.remaining === 0 && row.next_free_at) {
+    text += ` · ${t('next one {when}', { when: shortDate(row.next_free_at) })}`;
+  }
   return text;
 }
 
 // What to say after asking for something. ``joined``: someone else had
 // asked already, and you were added to their request.
 export function requestedNotice(req) {
-  if (req.joined) return `You're on the list for ${req.title}. You'll be told when it's ready.`;
-  if (req.status === 'approved') return `${req.title} is requested and on its way.`;
-  if (req.status === 'failed') return `${req.title} is requested, but sending it on failed: ${req.error}`;
-  return `${req.title} is requested and waits for approval.`;
+  const title = req.title;
+  if (req.joined) return t("You're on the list for {title}. You'll be told when it's ready.", { title });
+  if (req.status === 'approved') return t('{title} is requested and on its way.', { title });
+  if (req.status === 'failed') {
+    return t('{title} is requested, but sending it on failed: {error}', { title, error: req.error });
+  }
+  return t('{title} is requested and waits for approval.', { title });
 }
 
 // A season or format you can tick: free, or someone else asked for it.
 export const canTick = (x) => x.state === 'none' || Boolean(x.joinable);
 
-export const JOIN_HINT = "Ticking one someone already asked for adds you to it, so you're told when it's ready.";
+// Shown with t(JOIN_HINT).
+export const JOIN_HINT = N("Ticking one someone already asked for adds you to it, so you're told when it's ready.");
 
-// Where a movie's, show's or book's own page is, or null (games have none).
-// Requests keep only a show's TVDB number; its page opens from that.
+// Where a movie's, show's, book's, comic's, artist's or album's own page is,
+// or null (games and manga have none). Requests keep only a show's TVDB number; its
+// page opens from that. A music request is always an album.
 export function titlePath(item) {
   if (item.kind === 'movie' && item.tmdb_id) return `/title/movie/${item.tmdb_id}`;
   if (item.kind === 'tv' && item.tmdb_id) return `/title/tv/${item.tmdb_id}`;
@@ -63,6 +76,9 @@ export function titlePath(item) {
     return `/book/${encodeURIComponent(item.provider)}/${encodeURIComponent(item.foreign_id)}`;
   }
   if (item.kind === 'comic') return comicPath(item.target || item.foreign_id);
+  if (item.kind === 'music' && item.foreign_id) {
+    return item.scope === 'artist' ? artistPath(item.foreign_id) : albumPath(item.foreign_id);
+  }
   return null;
 }
 
@@ -90,9 +106,5 @@ export function seriesPath(id, choice) {
   return `/series/${id}${choice ? `?as=${choice}` : ''}`;
 }
 
-// "1964-09-02" as a local date (new Date() would read it as UTC midnight
-// and can show the day before).
-export function localDate(iso) {
-  const [y, m, d] = String(iso).split('-').map(Number);
-  return new Date(y, (m || 1) - 1, d || 1);
-}
+// "1964-09-02" as a local date; it lives with the other date helpers.
+export { localDate } from './dates.js';

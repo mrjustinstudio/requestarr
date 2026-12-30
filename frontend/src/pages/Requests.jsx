@@ -1,37 +1,61 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { api } from '../api.js';
+import EditRequest from '../components/EditRequest.jsx';
 import { ReportProblem } from '../components/ReportProblem.jsx';
+import { BetterCopy } from '../components/BetterCopy.jsx';
+import { betterNotice, episodeWords } from '../better.js';
+import StatusBadge, { BadgeProgress } from '../components/StatusBadge.jsx';
+import PlayLink from '../components/PlayLink.jsx';
+import { badgeOf, liveIds, liveRow, useLive } from '../badges.js';
 import { titlePath } from '../kinds.js';
 import { requestLooking } from '../looking.js';
 import { needsMatch, statusWords, unlistedLines, webLink } from '../unlisted.js';
-import { KIND_NAMES, SHOW, SORT, countLine, minePath, savedView, saveView } from '../myRequests.js';
+import { KIND_NAMES, SHOW, SORT, WHOSE, countLine, formatWords, minePath, savedView, saveView } from '../myRequests.js';
+import { useRights } from '../setUp.js';
+import { ASKED_NOTICE, idsOf, markFree, unmarkFree } from '../freeUp.js';
+import { N, labels, t, tp } from '../i18n.js';
+import When from '../components/When.jsx';
+import { Spinner } from '../components/Searching.jsx';
+import { LoadingLines } from '../components/PageStates.jsx';
 
-export const STATUS_LABEL = {
-  pending: 'Waiting for approval',
-  approved: 'Approved, being found',
-  downloading: 'Downloading',
-  declined: 'Declined',
-  available: 'Ready',
-  failed: "Approved, but couldn't be sent",
+export const STATUS_LABEL = labels({
+  pending: N('Waiting for approval'),
+  approved: N('Approved, being found'),
+  downloading: N('Downloading'),
+  declined: N('Declined'),
+  available: N('Ready'),
+  failed: N("Approved, but couldn't be sent"),
   // Radarr or Sonarr no longer has it; the red line under it says which.
-  removed: 'Removed',
-};
-
-const FORMAT_LABEL = { ebook: 'ebook', audiobook: 'audiobook' };
+  removed: N('Removed'),
+  // Nobody needed it any more, so an admin freed up its space.
+  freed: N('Freed up'),
+});
 
 export function what(r) {
+  const words = whatOnly(r);
+  return r.is_4k ? t('{what}, in 4K', { what: words }) : words;
+}
+
+function whatOnly(r) {
   if (r.kind === 'tv') {
-    const s = r.seasons.length === 1 ? `season ${r.seasons[0]}` : `seasons ${r.seasons.join(', ')}`;
-    return `${r.title}, ${s}`;
+    if (r.along) return t('{title}, Watch as you go', { title: r.title });
+    if (r.episodes && r.episodes.length) return `${r.title}, ${episodeWords(r.episodes, r.episodes_missing)}`;
+    const seasons = r.seasons.length;
+    return tp(seasons, '{title}, season {seasons}', '{title}, seasons {seasons}', { title: r.title, seasons: r.seasons.join(', ') });
   }
   if (r.kind === 'book') {
-    const by = r.author ? ` by ${r.author}` : '';
-    const formats = (r.formats || []).map((f) => FORMAT_LABEL[f] || f).join(' and ');
-    return formats ? `${r.title}${by} (${formats})` : `${r.title}${by}`;
+    const formats = formatWords(r.formats || []);
+    if (r.author) {
+      return formats
+        ? t('{title} by {author} ({formats})', { title: r.title, author: r.author, formats })
+        : t('{title} by {author}', { title: r.title, author: r.author });
+    }
+    return formats ? `${r.title} (${formats})` : r.title;
   }
   if (r.kind === 'game') return `${r.title} (${r.platform_name || r.platform})`;
-  if (r.kind === 'comic') return r.note ? `${r.title} (${r.note})` : r.title;
+  if (r.kind === 'comic' || r.kind === 'manga') return r.note ? `${r.title} (${r.note})` : r.title;
+  if (r.kind === 'music' && r.author) return t('{title} by {author}', { title: r.title, author: r.author });
   return r.year ? `${r.title} (${r.year})` : r.title;
 }
 
@@ -64,42 +88,66 @@ export function Dot() {
 
 export function RequestRow({ r, children, extra, showUser = false }) {
   const to = titlePath(r);
+  // Album covers are square.
+  const shape = r.kind === 'music' ? 'aspect-square' : 'aspect-[2/3]';
   const poster = r.poster ? (
-    <img src={r.poster} alt="" loading="lazy" className="aspect-[2/3] w-10 shrink-0 rounded-sm object-cover" />
+    <img src={r.poster} alt="" loading="lazy" className={`${shape} w-10 shrink-0 rounded-sm object-cover`} />
   ) : (
-    <div className="aspect-[2/3] w-10 shrink-0 rounded-sm bg-zinc-800" aria-hidden="true" />
+    <div className={`${shape} w-10 shrink-0 rounded-sm bg-zinc-800`} aria-hidden="true" />
   );
-  const who = showUser && r.user ? `${r.user}${r.followers && r.followers.length ? `, also ${r.followers.join(', ')}` : ''}` : null;
+  const badge = badgeOf(r);
+  const who = showUser && r.user
+    ? r.followers && r.followers.length
+      ? t('{user}, also {others}', { user: r.user, others: r.followers.join(', ') })
+      : r.user
+    : null;
   return (
     <li className={`${ROW_GRID} ${ROW_LINE}`}>
       <div className={ROW_PICTURE}>
-        {to ? <Link to={to} aria-label={`Open ${r.title}`} className="block">{poster}</Link> : poster}
+        {to ? <Link to={to} aria-label={t('Open {title}', { title: r.title })} className="block">{poster}</Link> : poster}
       </div>
       <div className="min-w-0">
         <div className="line-clamp-2 font-medium">{to ? <Link to={to} className="hover:underline">{what(r)}</Link> : what(r)}</div>
-        {needsMatch(r) && <span className="mt-1 inline-block rounded-sm bg-zinc-800 px-2 py-0.5 text-xs text-amber-300">Not listed</span>}
+        {needsMatch(r) && <span className="mt-1 inline-block rounded-sm bg-zinc-800 px-2 py-0.5 text-xs text-amber-300">{t('Not listed')}</span>}
+        {r.redo && (
+          <div className="mt-1 text-xs text-zinc-400">
+            <span className="mr-1 inline-block rounded-sm bg-zinc-800 px-2 py-0.5 text-amber-300">{t('Better copy')}</span>
+            {r.redo.label}{r.redo.note ? `: ${r.redo.note}` : ''}
+          </div>
+        )}
         {unlistedLines(r).map(([label, words]) => (
           <div key={label} className="mt-1 text-xs wrap-anywhere whitespace-pre-line text-zinc-400">
             {label}: {webLink(words)
-              ? <a href={webLink(words)} target="_blank" rel="noopener noreferrer" className="text-amber-300 hover:underline">{words}</a>
+              ? <a href={webLink(words)} target="_blank" rel="noopener noreferrer" className="text-amber-300 underline">{words}</a>
               : words}
           </div>
         ))}
+        {r.made_by && (
+          <div className="mt-1 text-xs text-zinc-400">
+            {showUser && r.user
+              ? t('{name} asked for it for {user}.', { name: r.made_by, user: r.user })
+              : t('{name} asked for it for you.', { name: r.made_by })}
+          </div>
+        )}
+        {r.along && <div className="mt-1 text-xs text-zinc-400">{r.along.line}</div>}
         {requestLooking(r).map((line) => <div key={line} className="mt-1 text-xs text-zinc-400">{line}</div>)}
         {r.error && <div className="mt-1 text-xs text-red-400">{r.error}</div>}
+        <BadgeProgress badge={badge} className="mt-2 max-w-xs" />
+        <PlayLink play={r.play} title={r.title} className="mt-2" />
       </div>
       <div className={ROW_META}>
         <span className={ROW_WHO}>
           {who && <span className="@3xl:block">{who}</span>}
           {who && <Dot />}
-          {new Date(r.created_at).toLocaleDateString()}
+          <When at={r.created_at} />
         </span>
         <Dot />
         <span className={ROW_STATUS}>
-          {statusWords(r, STATUS_LABEL)}
-          {r.status === 'available' && r.available_at && ` ${new Date(r.available_at).toLocaleDateString()}`}
+          {/* A book nobody has matched yet says so in words; everything else has its badge. */}
+          {r.status === 'pending' && needsMatch(r) ? statusWords(r, STATUS_LABEL) : <StatusBadge kind={r.kind} badge={badge} className="align-middle" />}
+          {r.status === 'available' && r.available_at && <> <When at={r.available_at} /></>}
           {r.decline_reason && ` · ${r.decline_reason}`}
-          {r.following && " · You'll be told too"}
+          {r.following && ` · ${t("You'll be told too")}`}
         </span>
       </div>
       {/* Buttons: one size (h-10 w-36), on the right, the same gaps in every list. */}
@@ -109,17 +157,28 @@ export function RequestRow({ r, children, extra, showUser = false }) {
   );
 }
 
-export default function Requests() {
-  const [view, setView] = useState(savedView);
+export default function Requests({ me = null }) {
+  const rights = useRights();
+  const [saved, setView] = useState(savedView);
+  // Everyone's only for those who may see it (a saved choice can outlive a role change).
+  const view = useMemo(
+    () => (rights.see_others || saved.whose !== 'everyone' ? saved : { ...saved, whose: 'mine' }),
+    [saved, rights.see_others],
+  );
+  const everyone = view.whose === 'everyone';
   const [page, setPage] = useState(null);
   const [more, setMore] = useState(false);
   const [error, setError] = useState(null);
   const [reporting, setReporting] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const [bettering, setBettering] = useState(null);
   const [notice, setNotice] = useState(null);
   // Only the answer to the newest question is shown, so a quick change of
   // filter can't be overwritten by a slower, older answer.
   const asked = useRef(0);
-  const rows = page && page.requests;
+  // Badges move while the page is open (downloads, approvals): /api/live.
+  const live = useLive(liveIds(page && page.requests));
+  const rows = page && page.requests.map((r) => liveRow(r, live));
   const filtered = view.show !== 'all' || !!view.kind;
 
   const load = useCallback(async () => {
@@ -165,7 +224,24 @@ export default function Requests() {
   const stopFollowing = async (r) => {
     try {
       await api(`/requests/${r.id}/follow`, { method: 'DELETE' });
-      setNotice(`You won't be told about ${r.title} any more.`);
+      setNotice(t("You won't be told about {title} any more.", { title: r.title }));
+      load();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  // No longer needed: on its admins' list until one frees it up or keeps it.
+  const noLongerNeeded = async (r) => {
+    setError(null);
+    try {
+      if (r.free_up.mine) {
+        await unmarkFree(r.free_up.mine);
+        setNotice(t('Taken back: {title} stays.', { title: r.title }));
+      } else {
+        await markFree(r.kind, idsOf(r));
+        setNotice(t(ASKED_NOTICE));
+      }
       load();
     } catch (err) {
       setError(err.message);
@@ -182,70 +258,123 @@ export default function Requests() {
   };
 
   return (
-    <div className="card">
-      <h2 className="mb-2 text-lg font-medium">My requests</h2>
-      {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
-      {notice && <p role="status" className="text-sm text-emerald-400">{notice}</p>}
-      {page && page.all > 0 && (
-        <div className="mb-3 grid grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] items-end gap-3 sm:max-w-2xl">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <h1 className="text-2xl font-semibold leading-tight">{everyone ? t("Everyone's requests") : t('My requests')}</h1>
+        {rights.see_others && (
           <label className="text-sm text-zinc-400">
-            Show
-            <select className="field mt-1" value={view.show} onChange={(e) => choose({ show: e.target.value })}>
-              {SHOW.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+            {t('Whose')}
+            <select className="field mt-1" value={view.whose} onChange={(e) => choose({ whose: e.target.value })}>
+              {WHOSE.map(([k, label]) => <option key={k} value={k}>{t(label)}</option>)}
             </select>
           </label>
-          {kinds.length > 1 || view.kind ? (
+        )}
+      </div>
+      <div className="card">
+        {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
+        {notice && <p role="status" className="text-sm text-emerald-400">{notice}</p>}
+        {page && page.all > 0 && (
+          <div className="mb-3 grid grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] items-end gap-3 sm:max-w-2xl">
             <label className="text-sm text-zinc-400">
-              Kind
-              <select className="field mt-1" value={view.kind} onChange={(e) => choose({ kind: e.target.value })}>
-                <option value="">All kinds</option>
-                {kinds.map((k) => <option key={k} value={k}>{KIND_NAMES[k]}</option>)}
+              {t('Show')}
+              <select className="field mt-1" value={view.show} onChange={(e) => choose({ show: e.target.value })}>
+                {SHOW.map(([k, label]) => <option key={k} value={k}>{t(label)}</option>)}
               </select>
             </label>
-          ) : null}
-          <label className="text-sm text-zinc-400">
-            Sort
-            <select className="field mt-1" value={view.sort} onChange={(e) => choose({ sort: e.target.value })}>
-              {SORT.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
-            </select>
-          </label>
-        </div>
-      )}
-      {page && page.all > 0 && <p aria-live="polite" className="text-sm text-zinc-400">{countLine(page, filtered)}</p>}
-      {page && page.all === 0 && <p className="text-sm text-zinc-400">You haven't requested anything yet.</p>}
-      {page && page.all > 0 && page.total === 0 && (
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          <p className="text-sm text-zinc-400">Nothing matches.</p>
-          <button className="btn-quiet h-10" onClick={() => choose({ show: 'all', kind: '' })}>Show all</button>
-        </div>
-      )}
-      <ul className="@container">
-        {rows && rows.map((r) => (
-          <RequestRow key={r.id} r={r}
-            extra={reporting === r.id && (
-              <ReportProblem kind={r.kind} title={r.title} target={{ request_id: r.id }} tvdbId={r.tvdb_id}
-                onCancel={() => setReporting(null)}
-                onDone={() => { setReporting(null); setNotice('Thanks. An admin will look at it.'); }} />
-            )}>
-            {r.status === 'pending' && !r.following && <button className="btn-quiet h-10 w-36" onClick={() => cancel(r)}>Cancel</button>}
-            {r.following && ['pending', 'approved', 'downloading', 'failed'].includes(r.status) && (
-              <button className="btn-quiet h-10 w-36" aria-label={`Stop alerts for ${r.title}`} onClick={() => stopFollowing(r)}>
-                Stop alerts
-              </button>
-            )}
-            {['available', 'downloading'].includes(r.status) && reporting !== r.id && (
-              <button className="btn-quiet h-10 w-36" onClick={() => { setReporting(r.id); setNotice(null); }}>
-                Report a problem
-              </button>
-            )}
-          </RequestRow>
-        ))}
-      </ul>
-      {rows && rows.length < page.total && (
-        <button className="btn-quiet mt-3 h-10" disabled={more} onClick={showMore}>
-          {more ? 'Loading…' : `Show more (${page.total - rows.length} left)`}
-        </button>
-      )}
+            {kinds.length > 1 || view.kind ? (
+              <label className="text-sm text-zinc-400">
+                {t('Kind')}
+                <select className="field mt-1" value={view.kind} onChange={(e) => choose({ kind: e.target.value })}>
+                  <option value="">{t('All kinds')}</option>
+                  {kinds.map((k) => <option key={k} value={k}>{KIND_NAMES[k]}</option>)}
+                </select>
+              </label>
+            ) : null}
+            <label className="text-sm text-zinc-400">
+              {t('Sort')}
+              <select className="field mt-1" value={view.sort} onChange={(e) => choose({ sort: e.target.value })}>
+                {SORT.map(([k, label]) => <option key={k} value={k}>{t(label)}</option>)}
+              </select>
+            </label>
+          </div>
+        )}
+        {!page && !error && <LoadingLines count={4} />}
+        {page && page.all > 0 && <p aria-live="polite" className="text-sm text-zinc-400">{countLine(page, filtered)}</p>}
+        {page && page.all === 0 && (
+          <p className="text-sm text-zinc-400">{everyone ? t('Nobody has requested anything yet.') : t("You haven't requested anything yet.")}</p>
+        )}
+        {page && page.all > 0 && page.total === 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <p className="text-sm text-zinc-400">{t('Nothing matches.')}</p>
+            <button className="btn-quiet h-10" onClick={() => choose({ show: 'all', kind: '' })}>{t('Show all')}</button>
+          </div>
+        )}
+        <ul className="@container">
+          {rows && rows.map((r) => {
+            // Everyone's requests: other people's are only to look at.
+            const own = !everyone || !me || r.user_id === me.id || r.following;
+            return (
+            <RequestRow key={r.id} r={r} showUser={everyone}
+              extra={(reporting === r.id && (
+                <ReportProblem kind={r.kind} title={r.title} target={{ request_id: r.id }} tvdbId={r.tvdb_id}
+                  onCancel={() => setReporting(null)}
+                  onDone={() => { setReporting(null); setNotice(t('Thanks. An admin will look at it.')); }} />
+              )) || (editing === r.id && (
+                <EditRequest r={r} onCancel={() => setEditing(null)}
+                  onDone={() => { setEditing(null); setNotice(t('Changed {title}.', { title: r.title })); load(); }} />
+              )) || (bettering === r.id && (
+                <BetterCopy kind={r.kind} title={r.title} tmdbId={r.tmdb_id} tvdbId={r.tvdb_id}
+                  onCancel={() => setBettering(null)}
+                  onDone={(got) => { setBettering(null); setNotice(betterNotice(got)); load(); }} />
+              ))}>
+              {own && (<>
+              {r.editable && r.kind === 'tv' && r.status === 'pending' && editing !== r.id && (
+                <button className="btn-quiet h-10 w-36"
+                  aria-label={r.episodes?.length
+                    ? t('Change the episodes of {title}', { title: r.title })
+                    : t('Change the seasons of {title}', { title: r.title })}
+                  onClick={() => { setEditing(r.id); setReporting(null); setNotice(null); }}>
+                  {r.episodes?.length ? t('Change episodes') : t('Change seasons')}
+                </button>
+              )}
+              {r.status === 'pending' && !r.following && <button className="btn-quiet h-10 w-36" onClick={() => cancel(r)}>{t('Cancel')}</button>}
+              {r.following && ['pending', 'approved', 'downloading', 'failed'].includes(r.status) && (
+                <button className="btn-quiet h-10 w-36" aria-label={t('Stop alerts for {title}', { title: r.title })} onClick={() => stopFollowing(r)}>
+                  {t('Stop alerts')}
+                </button>
+              )}
+              {rights.better && r.status === 'available' && !r.redo && ['movie', 'tv'].includes(r.kind) && bettering !== r.id && (
+                <button className="btn-quiet h-10 w-36" aria-label={t('Get a better copy of {title}', { title: r.title })}
+                  onClick={() => { setBettering(r.id); setReporting(null); setNotice(null); }}>
+                  {t('Better copy')}
+                </button>
+              )}
+              {r.free_up?.can && !r.redo && (
+                <button className="btn-quiet h-10 w-36"
+                  aria-label={r.free_up.mine
+                    ? t('Undo no longer needed for {name}', { name: r.title })
+                    : t('{name} is no longer needed', { name: r.title })}
+                  onClick={() => noLongerNeeded(r)}>
+                  {r.free_up.mine ? t('Still needed') : t('No longer needed')}
+                </button>
+              )}
+              {rights.report && (['available', 'downloading'].includes(r.status) || badgeOf(r)?.stage === 'attention') && reporting !== r.id && !r.redo && (
+                <button className="btn-quiet h-10 w-36" onClick={() => { setReporting(r.id); setBettering(null); setNotice(null); }}>
+                  {t('Report a problem')}
+                </button>
+              )}
+              </>)}
+            </RequestRow>
+          );
+          })}
+        </ul>
+        {rows && rows.length < page.total && (
+          <button className="btn-quiet mt-3 inline-flex h-10 items-center gap-2" disabled={more} aria-busy={more} onClick={showMore}>
+            {more && <Spinner />}
+            {t('Show more ({n} left)', { n: page.total - rows.length })}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

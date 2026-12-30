@@ -56,7 +56,9 @@ def test_connecting_bindarr_and_arcadarr_needs_only_address_and_key(admin_client
     assert connect(admin_client, "bindarr") == {"url": BINDARR_URL, "api_key_set": True, "ready": True}
     assert connect(admin_client, "arcadarr") == {"url": ARCADARR_URL, "api_key_set": True, "ready": True}
     services = admin_client.get("/api/settings/services").json()
-    assert set(services) == {"radarr", "sonarr", "bindarr", "arcadarr"}
+    # Every app, and under "servers" each Radarr, Sonarr and Lidarr.
+    assert set(services) == {"radarr", "sonarr", "lidarr", "bindarr", "arcadarr", "servers"}
+    assert services["servers"] == {"radarr": [], "sonarr": [], "lidarr": []}
     r = admin_client.post(
         "/api/settings/services/arcadarr/test", json={"url": ARCADARR_URL, "api_key": ARCADARR_KEY}
     )
@@ -142,6 +144,51 @@ def test_book_details_are_kept_for_sending_later(app, ready, apps):
     ((body, _),) = apps.sent("bindarr", "POST", "/ebooks")
     assert body["cover_url"] == "https://img.test/hyperion.jpg"
     assert body["also_audiobook"] is False
+
+
+def test_a_request_manager_asks_for_a_book_and_a_game_for_someone_else(app, ready, apps):
+    make_user(ready, "mia", "mia password 1", must_change_password=False, role="manager")
+    mia = sign_in(app, "mia", "mia password 1")
+    kid = person(app, ready)
+    kid_id = kid.get("/api/auth/status").json()["user"]["id"]
+    mia.get("/api/search?kind=book&q=hyperion")
+    r = mia.post(
+        "/api/requests",
+        json={
+            "kind": "book",
+            "provider": "google_books",
+            "foreign_id": "gb-1",
+            "formats": ["ebook"],
+            "for_user_id": kid_id,
+        },
+    )
+    assert r.status_code == 201, r.text
+    book = r.json()
+    # The kid's, approved by the manager at once, and sent to Bindarr.
+    assert (book["user"], book["made_by"], book["status"]) == ("kid", "mia", "approved")
+    assert [b["title"] for b, _ in apps.sent("bindarr", "POST", "/ebooks")] == ["Hyperion"]
+
+    r = mia.post(
+        "/api/requests",
+        json={
+            "kind": "game",
+            "provider": "igdb",
+            "foreign_id": "1074",
+            "platform": "n64",
+            "for_user_id": kid_id,
+        },
+    )
+    assert r.status_code == 201, r.text
+    game = r.json()
+    assert (game["user"], game["made_by"], game["status"]) == ("kid", "mia", "approved")
+    mine = kid.get("/api/requests/mine").json()["requests"]
+    assert sorted((x["kind"], x["made_by"]) for x in mine) == [("book", "mia"), ("game", "mia")]
+    # The kid can't ask for someone else.
+    r = kid.post(
+        "/api/requests",
+        json={"kind": "game", "provider": "igdb", "foreign_id": "1070", "platform": "snes", "for_user_id": 1},
+    )
+    assert r.status_code == 403
 
 
 def test_request_without_search_uses_the_lookup(app, ready, apps):

@@ -317,6 +317,24 @@ def test_comics_need_bindarr(app, admin_client, apps):
 # --- asking -----------------------------------------------------------------------------
 
 
+def test_a_request_manager_asks_for_a_comic_for_someone_else(app, ready, apps):
+    make_user(ready, "mia", "mia password 1", must_change_password=False, role="manager")
+    mia = sign_in(app, "mia", "mia password 1")
+    kid = person(app, ready)
+    kid_id = kid.get("/api/auth/status").json()["user"]["id"]
+    r = mia.post(
+        "/api/requests",
+        json={"kind": "comic", "provider": "comicvine", "foreign_id": "4050-99", "for_user_id": kid_id},
+    )
+    assert r.status_code == 201, r.text
+    req = r.json()
+    # The kid's, approved at once: the run is followed in Bindarr.
+    assert (req["user"], req["made_by"], req["status"]) == ("kid", "mia", "approved")
+    assert [c[3] for c in calls(apps, "/comicvine/want")] == [{"target": "4050-99"}]
+    page = kid.get("/api/comic/run/99").json()
+    assert page["mine"] is True
+
+
 def test_a_run_counts_as_one_comic_and_is_followed_when_approved(app, ready, apps):
     ready.put("/api/settings/limits", json={"days": 7, "defaults": {"comic": 1}})
     kid = person(app, ready)

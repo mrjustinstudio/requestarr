@@ -11,6 +11,7 @@ from sqlalchemy import select
 from requestarr.db import SessionLocal
 from requestarr.models import MediaRequest, User
 from requestarr.services import config, ombi
+from requestarr.services.words import say
 
 from . import fake_tmdb
 from .conftest import client_for, make_user, sign_in
@@ -18,7 +19,7 @@ from .fake_arr import RADARR_KEY, RADARR_URL, SONARR_KEY, SONARR_URL, FakeArr
 from .fake_tmdb import TMDB_KEY, FakeTmdb
 
 OMBI_URL = "http://ombi.test:3579"
-OMBI_KEY = "ombi-api-key-0123456789"
+OMBI_KEY = "oooooooooooooooooooooooo"
 ROLES = ("Admin", "AutoApproveMovie", "AutoApproveTv", "Disabled", "RequestMovie", "RequestTv", "PowerUser")
 
 
@@ -292,6 +293,20 @@ def test_connecting_checks_ombi_and_hides_the_key(app, admin_client, fakes):
     assert admin_client.delete("/api/settings/ombi").json() == {"url": None, "api_key_set": False}
 
 
+def test_test_checks_what_is_typed_for_ombi_and_keeps_nothing(admin_client, fakes):
+    fakes.ombi = FakeOmbi(**FAMILY)
+    r = admin_client.post("/api/settings/ombi/test", json={"url": OMBI_URL, "api_key": OMBI_KEY})
+    assert r.json() == {"users": 4}
+    assert admin_client.get("/api/settings/ombi").json() == {"url": None, "api_key_set": False}
+    r = admin_client.post("/api/settings/ombi/test", json={"url": OMBI_URL, "api_key": "wrong-key"})
+    assert r.status_code == 502 and "turned down the API key" in r.json()["detail"]
+    # Blank tests with the saved key, at the saved address only.
+    connect_ombi(admin_client)
+    assert admin_client.post("/api/settings/ombi/test", json={"url": OMBI_URL}).json() == {"users": 4}
+    r = admin_client.post("/api/settings/ombi/test", json={"url": "http://elsewhere.test:3579"})
+    assert r.status_code == 422 and "again" in r.json()["detail"]
+
+
 @pytest.mark.parametrize(
     ("setup", "body", "status", "words"),
     [
@@ -323,7 +338,7 @@ def test_a_trial_run_saves_nothing(ready, fakes):
     out = imported(ready, True)
     assert out["dry_run"] is True and out["lines"][0] == "Trial run: nothing was saved."
     assert (out["new_profiles"], out["movies"], out["shows"]) == (3, 3, 2)
-    assert "New profiles: 3 (kiddo, mom, olduser)" in out["lines"]
+    assert "New users: 3 (kiddo, mom, olduser)" in out["lines"]
     assert "kid@example.test" not in str(out)
     users, reqs = everything()
     assert set(users) == {"Boss"} and reqs == {}
@@ -348,7 +363,7 @@ def test_users_and_open_requests_are_copied(ready, fakes):
     assert mom.auto_approve and mom.is_active and mom.display_name is None
     assert not old.is_active
     lines = out["lines"]
-    assert "Going to profiles already here:" in lines and "  boss (Ombi) → Boss (same name)" in lines
+    assert "Going to users already here:" in lines and "  boss (Ombi) → Boss (same name)" in lines
     assert "  'mom@example.test' became 'mom' (user names are letters, numbers, spaces, . _ -)" in lines
     assert "  Turned off, as in Ombi: olduser" in lines
 
@@ -370,12 +385,12 @@ def test_users_and_open_requests_are_copied(ready, fakes):
     assert (reqs["Breaking Bad"].seasons, reqs["Breaking Bad"].units) == ("1,2,3", 3)
     got = reqs["Game of Thrones"]
     assert (got.status, got.seasons, got.arr_id) == ("approved", "2", 1)
-    assert "  1 approved in Ombi but not in Radarr/Sonarr: they wait for your approval" in lines
+    assert "  Approved in Ombi but not in Radarr or Sonarr: 1. They wait for your approval." in lines
     assert "  Orphan: the Ombi user who asked is gone" in lines
-    assert "  Only in 4K: asked for in 4K only (Requestarr has no 4K)" in lines
+    assert "  Only in 4K: asked for in 4K only (4K requests aren't copied)" in lines
     assert "  No ids: needs the TMDB key: add it in Settings and run again" in lines
     assert "Not copied: 2 music requests (Requestarr doesn't take them)." in lines
-    assert lines[-1].startswith("Copied profiles have no password yet: set a first password")
+    assert lines[-1].startswith("Copied users have no password yet: set a first password")
 
     # Running again copies nothing new.
     again = run()
@@ -491,12 +506,56 @@ def test_a_run_goes_on_in_the_background_and_says_how_it_went(ready, fakes, monk
     assert job["step"] == "Finishing" and job["seconds"] >= 0 and job["error"] is None
     assert not ombi.RUNNING.locked()
     said = [r.getMessage() for r in caplog.records]
-    assert any(m.startswith("Ombi trial run started by profile") for m in said)
+    assert any(m.startswith("Ombi trial run started by user") for m in said)
     done = next(m for m in said if m.startswith("Ombi trial run finished in"))
-    assert "3 new profiles, 3 movies, 2 shows" in done and "Radarr" in done and "Sonarr" in done
+    assert "3 new users, 3 movies, 2 shows" in done and "Radarr" in done and "Sonarr" in done
     assert not any(OMBI_KEY in m or "kid@example.test" in m for m in said)
     users, reqs = everything()
     assert set(users) == {"Boss"} and reqs == {}
+
+
+def test_the_report_comes_in_the_readers_language(ready, fakes):
+    fakes.ombi = FakeOmbi(**FAMILY)
+    de = {"Accept-Language": "de-DE,de;q=0.9"}
+    r = ready.post("/api/settings/ombi/import", json={"dry_run": True}, headers=de)
+    assert r.status_code == 202, r.text
+    job = r.json()
+    assert job["state"] == "done" and job["step"] == "Wird abgeschlossen"
+    lines = job["result"]["lines"]
+    assert lines[0] == "Probelauf: Nichts wurde gespeichert."
+    assert "Neue Benutzer: 3 (kiddo, mom, olduser)" in lines
+    assert "  boss (Ombi) → Boss (gleicher Name)" in lines
+    assert "Anfragen: 3 Filme, 2 Serien" in lines
+    assert "  Orphan: die Person in Ombi, die angefragt hat, gibt es nicht mehr" in lines
+    # The same run, read by someone in English: the words follow the reader.
+    again = ready.get("/api/settings/ombi/import").json()
+    assert again["step"] == "Finishing" and again["result"]["lines"][0] == "Trial run: nothing was saved."
+    assert "Requests: 3 movies, 2 shows" in again["result"]["lines"]
+    assert again["result"]["users"] == job["result"]["users"]  # codes ("same name") stay codes
+
+
+def test_a_background_runs_error_reads_in_each_readers_language(ready, fakes, monkeypatch, caplog):
+    monkeypatch.setattr(ombi, "SYNC", False)
+    fakes.ombi = FakeOmbi(**FAMILY)
+    fakes.ombi.down = True
+    caplog.set_level(logging.INFO, logger="requestarr.services.ombi")
+    de = {"Accept-Language": "de"}
+    r = ready.post("/api/settings/ombi/import", json={"dry_run": True}, headers=de)
+    assert r.status_code == 202
+    job = r.json()
+    deadline = time.monotonic() + 20
+    while job["state"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.05)
+        job = ready.get("/api/settings/ombi/import", headers=de).json()
+    assert job["state"] == "failed", job
+    english = "Can't reach Ombi at "
+    german = say("Can't reach Ombi at {url}. Check the address and port.", url="\0").text("de").split("\0")[0]
+    assert german != english and job["error"].startswith(german), job["error"]
+    assert ready.get("/api/settings/ombi/import").json()["error"].startswith(english)
+    # The server's log stays English, whoever started the run.
+    stopped = next(r.getMessage() for r in caplog.records if "stopped after" in r.getMessage())
+    assert english in stopped and german not in stopped
+    assert not ombi.RUNNING.locked()
 
 
 def test_a_run_that_breaks_partway_says_why(ready, fakes, caplog):
@@ -669,6 +728,11 @@ def test_shows_say_why_they_have_no_tvdb_number(ready, fakes):
     out = imported(ready, True)
     lines = out["lines"]
     assert out["shows"] == 2
+    # TMDB's own words in the notes come in the reader's language too.
+    de = ready.get("/api/settings/ombi/import", headers={"Accept-Language": "de"}).json()["result"]["lines"]
+    gone = next(line for line in de if line.startswith("  Gone from TMDB (TMDB 424242): "))
+    assert say("TMDB answered 404.").text("de").rstrip(".") + ";" in gone, gone
+    assert "TMDB answered" not in gone and "Ombi has no IMDb number" not in gone
     assert (
         "  Gone from TMDB (TMDB 424242): no TVDB number (TMDB answered 404; Ombi has no IMDb number; "
         "Sonarr has no show called 'Gone from TMDB' from 2008)"

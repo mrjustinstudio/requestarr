@@ -1,0 +1,322 @@
+name: Quality
+
+# The deeper checks, apart from test.yml's unit tests. Checks only: nothing
+# here changes the app, the repository or a release, so every job can only
+# read the code (contents: read). Modelled on Bindarr's and The Vault's.
+#
+#   gitleaks      no key, password or token anywhere in the history
+#   semgrep       known mistakes in the Python, React, Dockerfile and workflows
+#   trivy         known problems in the image's parts, critical or high, with a fix out
+#   routes        signed out every guarded route says 401, a member every admin route 403
+#   schemathesis  odd and wrong input to every route: never a server error
+#   zap           OWASP ZAP's baseline look at the running site (headers, cookies, leaks)
+#   browser       Playwright journeys in light, dark and at phone size, each page checked with axe
+#   lighthouse    100 for accessibility and best practices and 90 for speed, phone and desktop
+#
+# The last five use a throwaway copy started inside the job from the image
+# the image job builds (.github/scripts/start_copy.sh): an empty data folder,
+# two made-up accounts with passwords made for that run, and no way out to
+# the internet, so nothing it's asked to do reaches anyone else's service.
+# The jobs don't depend on each other: one failing never hides another's
+# result.
+#
+# Every action is pinned to a full commit and every tool image to a digest;
+# the npm tools and Schemathesis are installed at one exact version, in the
+# job only, never in the app.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  schedule:
+    - cron: '29 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Automatic runs (push, tags, the weekly one) happen only in the public
+# repository, so the private copy's Actions minutes aren't used up. Started by
+# hand (workflow_dispatch), every job but gitleaks runs anywhere. Each job
+# carries the same `if:`; a job that needs `image` is skipped with it.
+jobs:
+  gitleaks:
+    # The public repository only, by hand too: .gitleaksignore names the
+    # made-up keys of old public commits by their exact fingerprint, and a
+    # copy with another history has the same values under other commits.
+    if: github.repository == 'mrjustinstudio/requestarr'
+    name: No secrets in the history (gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks over every commit
+        # As this runner's user, so git inside the tool's container trusts the
+        # folder. --redact: a finding shows where it is, never the value.
+        # Made-up keys in old commits are in .gitleaksignore, each by its
+        # exact fingerprint; the tests now use values that don't look like keys.
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" --volume "$PWD:/repo:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git /repo --redact --verbose --exit-code 1 --log-opts="--all"
+
+  semgrep:
+    if: github.repository == 'mrjustinstudio/requestarr' || github.event_name == 'workflow_dispatch'
+    name: Code patterns (Semgrep)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Semgrep's Python, JavaScript, React, secrets, Dockerfile and GitHub Actions rules
+        # A finding someone has read and decided is fine carries a
+        # `# nosemgrep: <rule>` comment with the reason above it. The tests
+        # and the built website are left out: made-up values and minified
+        # copies of the code that is scanned.
+        run: |
+          docker run --rm --volume "$PWD:/src:ro" --workdir /src \
+            semgrep/semgrep:1.190.0@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402 \
+            semgrep scan --metrics=off --error --disable-version-check \
+              --config p/python --config p/javascript --config p/react --config p/secrets \
+              --config p/dockerfile --config p/github-actions \
+              --exclude 'backend/tests' --exclude 'frontend/src/**/*.test.*' --exclude 'backend/requestarr/static' \
+              backend frontend/src frontend/e2e .github Dockerfile
+
+  image:
+    if: github.repository == 'mrjustinstudio/requestarr' || github.event_name == 'workflow_dispatch'
+    name: Build the image to check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, as a release would
+        run: docker build --tag requestarr-ci:test .
+      - name: Save it for the other jobs
+        run: docker save requestarr-ci:test | gzip -1 > requestarr-image.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: requestarr-image
+          path: requestarr-image.tar.gz
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+          # A re-run of every job makes it again.
+          overwrite: true
+
+  trivy:
+    if: github.repository == 'mrjustinstudio/requestarr' || github.event_name == 'workflow_dispatch'
+    name: Known problems in the image (Trivy)
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: requestarr-image
+      - name: Trivy, failing on critical or high problems that have a fix
+        run: |
+          gunzip requestarr-image.tar.gz
+          docker run --rm --volume "$PWD:/work:ro" \
+            ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --input /work/requestarr-image.tar --scanners vuln,secret \
+              --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 --no-progress
+
+  routes:
+    if: github.repository == 'mrjustinstudio/requestarr' || github.event_name == 'workflow_dispatch'
+    name: Who each route answers (signed out, member, admin)
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: requestarr-image
+      - name: Start a throwaway copy
+        run: bash .github/scripts/start_copy.sh
+      - name: Ask every route signed out and as a member
+        run: python3 .github/scripts/route_guard_check.py
+      - name: The copy's log
+        if: failure()
+        run: docker logs requestarr 2>&1 | tail -200
+
+  schemathesis:
+    if: github.repository == 'mrjustinstudio/requestarr' || github.event_name == 'workflow_dispatch'
+    name: Odd input to every route (Schemathesis)
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: requestarr-image
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install Schemathesis in its own venv
+        run: |
+          python -m venv "$RUNNER_TEMP/st"
+          "$RUNNER_TEMP/st/bin/pip" install --quiet schemathesis==4.36.5
+      - name: Start a throwaway copy
+        run: bash .github/scripts/start_copy.sh
+      - name: Every route, signed in as the admin, must never answer a server error
+        # From the full description start_copy.sh wrote (the app serves none).
+        # .github/schemathesis.toml says why 502 and 503 are answers, not faults.
+        # Left out: what would end the run's own sign-in (sign out, signing
+        # out everywhere or one sign-in, a new password, deleting the account),
+        # take the admin away (another admin it made could turn ci-admin into
+        # a plain user, or delete it) or stop the copy (restart, shut down,
+        # restoring a backup), after which every later answer would be a
+        # quiet 401 or 403. The next step checks that this held.
+        run: |
+          "$RUNNER_TEMP/st/bin/st" --config-file .github/schemathesis.toml run "$FULL_OPENAPI" \
+            --url "$REQUESTARR_URL" \
+            --header "Cookie: requestarr_session=$REQUESTARR_ADMIN_COOKIE" \
+            --checks not_a_server_error \
+            --exclude-path /api/auth/logout \
+            --exclude-path /api/auth/logout-everywhere \
+            --exclude-path '/api/auth/sign-ins/{sign_in_id}' \
+            --exclude-path /api/auth/password \
+            --exclude-path /api/account/delete \
+            --exclude-path '/api/users/{user_id}/password' \
+            --exclude-path /api/system/restart \
+            --exclude-path /api/system/shutdown \
+            --exclude-path '/api/settings/backups/{name}/restore' \
+            --exclude-path /api/settings/backups/upload \
+            --exclude-name 'PATCH /api/users/{user_id}' \
+            --exclude-name 'DELETE /api/users/{user_id}' \
+            --max-examples 25 --workers 1 --seed 20261230 \
+            --suppress-health-check all \
+            --request-timeout 20 \
+            --report junit --report-dir "$RUNNER_TEMP/schemathesis"
+      - name: Still up, and still signed in as the admin
+        run: python3 .github/scripts/still_admin.py Schemathesis
+      - name: The copy's log
+        if: failure()
+        run: docker logs requestarr 2>&1 | tail -300
+
+  zap:
+    if: github.repository == 'mrjustinstudio/requestarr' || github.event_name == 'workflow_dispatch'
+    name: OWASP ZAP baseline
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: requestarr-image
+      - name: Start a throwaway copy
+        run: bash .github/scripts/start_copy.sh
+      - name: ZAP baseline, signed in as the admin
+        # Any warning fails, apart from the notes .github/zap/rules.tsv lists.
+        # -j adds ZAP's browser crawler: the pages are drawn by JavaScript, so
+        # the plain crawler only ever finds the front page.
+        run: |
+          mkdir -p "$RUNNER_TEMP/zap"
+          cp .github/zap/rules.tsv "$RUNNER_TEMP/zap/"
+          chmod -R a+rwX "$RUNNER_TEMP/zap"
+          docker run --rm --network host --volume "$RUNNER_TEMP/zap:/zap/wrk:rw" \
+            --env ZAP_AUTH_HEADER=Cookie \
+            --env ZAP_AUTH_HEADER_VALUE="requestarr_session=$REQUESTARR_ADMIN_COOKIE" \
+            --env ZAP_AUTH_HEADER_SITE=127.0.0.1 \
+            ghcr.io/zaproxy/zaproxy:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c \
+            zap-baseline.py -t "$REQUESTARR_URL/" -j -c rules.tsv -m 3 -r report.html
+      - name: Still up, and still signed in as the admin
+        # A Restart click comes back (start_copy.sh's restart policy); a down
+        # copy fails. The crawler also clicks Sign out, and the packaged scan
+        # can't keep it off one button, so a sign-out is a warning in the
+        # summary: the pages after it were scanned signed out.
+        run: python3 .github/scripts/still_admin.py ZAP --warn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: zap-report
+          path: ${{ runner.temp }}/zap/report.html
+          retention-days: 14
+          if-no-files-found: ignore
+
+  browser:
+    if: github.repository == 'mrjustinstudio/requestarr' || github.event_name == 'workflow_dispatch'
+    name: Journeys in a browser, with axe (Playwright)
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: requestarr-image
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.13.1'
+      - name: Install the browser tools (for this job only, never the app)
+        working-directory: frontend
+        run: |
+          npm install --no-save --ignore-scripts --no-audit --no-fund '@playwright/test@1.66.1' '@axe-core/playwright@4.14.1'
+          npx playwright install --with-deps chromium
+      - name: Start a throwaway copy with no admin yet
+        run: bash .github/scripts/start_copy.sh --no-people
+      - name: First run, then the journeys in light, dark and at phone size
+        working-directory: frontend
+        run: npx playwright test --config e2e/playwright.config.js
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # Screenshots of what failed. No HTML report, traces or videos: those
+        # keep what was typed, the made-up password too.
+        if: failure()
+        with:
+          name: playwright-screenshots
+          path: frontend/e2e/results
+          retention-days: 14
+          if-no-files-found: ignore
+      - name: The copy's log
+        if: failure()
+        run: docker logs requestarr 2>&1 | tail -200
+
+  lighthouse:
+    if: github.repository == 'mrjustinstudio/requestarr' || github.event_name == 'workflow_dispatch'
+    name: Lighthouse (accessibility, best practices, speed)
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: requestarr-image
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.13.1'
+      - name: Install Lighthouse (for this job only, never the app)
+        run: npm install --no-save --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/tools" 'lighthouse@13.9.1'
+      - name: Start a throwaway copy
+        run: bash .github/scripts/start_copy.sh
+      - name: Sign-in page and main pages, phone and desktop
+        run: LIGHTHOUSE="$RUNNER_TEMP/tools/node_modules/lighthouse/cli/index.js" node .github/scripts/lighthouse.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: lighthouse-reports
+          path: ${{ runner.temp }}/lighthouse
+          retention-days: 14
+          if-no-files-found: ignore

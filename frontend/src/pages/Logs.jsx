@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
+import { t } from '../i18n.js';
 
 const LEVELS = ['', 'INFO', 'WARNING', 'ERROR'];
 const COLORS = { ERROR: 'text-red-400', CRITICAL: 'text-red-400', WARNING: 'text-amber-400', INFO: 'text-zinc-300', DEBUG: 'text-zinc-500' };
@@ -29,18 +30,18 @@ export default function Logs() {
   return (
     <div className="card">
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <h2 className="mr-auto text-lg font-medium">Logs</h2>
-        <select className="field w-auto" aria-label="Level" value={level} onChange={(e) => setLevel(e.target.value)}>
+        <h2 className="mr-auto text-lg font-medium">{t('Logs')}</h2>
+        <select className="field w-auto" aria-label={t('Level')} value={level} onChange={(e) => setLevel(e.target.value)}>
           {LEVELS.map((l) => (
-            <option key={l} value={l}>{l ? `${l} and up` : 'Everything'}</option>
+            <option key={l} value={l}>{l ? t('{level} and up', { level: l }) : t('Everything')}</option>
           ))}
         </select>
-        <input className="field w-48" placeholder="Look for…" aria-label="Look for" value={q}
+        <input className="field w-48" placeholder={t('Look for…')} aria-label={t('Look for')} value={q}
           onChange={(e) => setQ(e.target.value)} />
-        <button className="btn-quiet" onClick={load}>Refresh</button>
+        <button className="btn-quiet" onClick={load}>{t('Refresh')}</button>
       </div>
       {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
-      {data && data.entries.length === 0 && <p className="text-sm text-zinc-400">Nothing logged yet.</p>}
+      {data && data.entries.length === 0 && <p className="text-sm text-zinc-400">{t('Nothing logged yet.')}</p>}
       <ul className="space-y-1 font-mono text-xs">
         {data &&
           data.entries.map((e) => (

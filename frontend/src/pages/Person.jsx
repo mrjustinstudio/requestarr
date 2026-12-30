@@ -4,14 +4,38 @@ import { api } from '../api.js';
 import { localDate, requestedNotice, titlePath } from '../kinds.js';
 import { BackButton, BigPicture, Status } from './Title.jsx';
 import { PosterGrid } from '../components/Posters.jsx';
+import TmdbCredit from '../components/TmdbCredit.jsx';
+import StatusBadge, { BadgeProgress } from '../components/StatusBadge.jsx';
+import { liveCard, liveIds, useLive } from '../badges.js';
+import CastPhoto from '../components/CastPhoto.jsx';
+import { knownForWords } from '../people.js';
+import { N, labels, t } from '../i18n.js';
+import { dateText } from '../dates.js';
+import { PageFailed, TitleLoading } from '../components/PageStates.jsx';
 
-const STATE_WORD = { available: 'On the server', partial: 'Partly here', requested: 'Requested' };
+// The credit a Wikimedia Commons photo needs: who took it, its licence.
+function PhotoCredit({ credit }) {
+  if (!credit) return null;
+  const by = credit.url ? <a className="underline hover:text-zinc-300" href={credit.url} target="_blank" rel="noreferrer">{credit.by}</a> : credit.by;
+  const license = credit.license_url
+    ? <a className="underline hover:text-zinc-300" href={credit.license_url} target="_blank" rel="noreferrer">{credit.license}</a>
+    : credit.license;
+  return (
+    <p className="mt-1 text-xs leading-snug text-zinc-500">
+      {credit.license
+        ? t('Photo: {by}, {license}, Wikimedia Commons', { by, license })
+        : t('Photo: {by}, Wikimedia Commons', { by })}
+    </p>
+  );
+}
+
+const STATE_WORD = labels({ available: N('On the server'), partial: N('Partly here'), requested: N('Requested') });
 // "Only missing" keeps these: not on the server, not asked for, or not
 // checked yet (a show whose TVDB number isn't known yet).
 const MISSING = new Set(['none', 'unknown']);
 
 function longDate(iso) {
-  return localDate(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+  return dateText(localDate(iso));
 }
 
 function age(born, until) {
@@ -25,20 +49,25 @@ function age(born, until) {
 function lifeLines(p) {
   const lines = [];
   if (p.born) {
-    let line = `Born ${longDate(p.born)}`;
-    if (p.place) line += ` in ${p.place}`;
-    if (!p.died) line += ` (age ${age(p.born)})`;
-    lines.push(line);
+    const date = longDate(p.born);
+    const place = p.place;
+    if (p.died) lines.push(place ? t('Born {date} in {place}', { date, place }) : t('Born {date}', { date }));
+    else if (place) lines.push(t('Born {date} in {place} (age {age})', { date, place, age: age(p.born) }));
+    else lines.push(t('Born {date} (age {age})', { date, age: age(p.born) }));
   } else if (p.place) {
-    lines.push(`Born in ${p.place}`);
+    lines.push(t('Born in {place}', { place: p.place }));
   }
-  if (p.died) lines.push(`Died ${longDate(p.died)}${p.born ? ` (aged ${age(p.born, p.died)})` : ''}`);
+  if (p.died) {
+    const date = longDate(p.died);
+    lines.push(p.born ? t('Died {date} (aged {age})', { date, age: age(p.born, p.died) }) : t('Died {date}', { date }));
+  }
   return lines;
 }
 
 // One title in a group: poster and name open its page; the bottom is
 // Request, Notify me, a way to its seasons, or where it stands.
-function Credit({ item, busy, onRequest }) {
+function Credit({ item: raw, heard, busy, onRequest }) {
+  const item = { ...raw, badge: liveCard(raw, heard) };
   const to = titlePath(item);
   let action;
   if (item.kind === 'tv') {
@@ -46,28 +75,29 @@ function Credit({ item, busy, onRequest }) {
       item.state === 'available' ? (
         <Status className="h-10 w-full">{STATE_WORD.available}</Status>
       ) : (
-        <Link to={to} className="btn-card flex h-10 w-full items-center justify-center" aria-label={`Seasons of ${item.title}`}>
-          Seasons
+        <Link to={to} className="btn-card flex h-10 w-full items-center justify-center" aria-label={t('Seasons of {title}', { title: item.title })}>
+          {t('Seasons')}
         </Link>
       );
   } else if (item.state === 'none') {
     action = (
-      <button className="btn-card h-10 w-full" disabled={busy} aria-label={`Request ${item.title}`} onClick={() => onRequest(item)}>
-        Request
+      <button className="btn-card h-10 w-full" disabled={busy} aria-label={t('Request {title}', { title: item.title })} onClick={() => onRequest(item)}>
+        {t('Request')}
       </button>
     );
   } else if (item.joinable) {
     action = (
-      <button className="btn-card h-10 w-full" disabled={busy} aria-label={`Notify me about ${item.title}`} onClick={() => onRequest(item)}>
-        Notify me
+      <button className="btn-card h-10 w-full" disabled={busy} aria-label={t('Notify me about {title}', { title: item.title })} onClick={() => onRequest(item)}>
+        {t('Notify me')}
       </button>
     );
   } else {
-    action = <Status className="h-10 w-full">{STATE_WORD[item.state] || 'Requested'}</Status>;
+    // With a badge on the poster, the box just says it's asked for.
+    action = <Status className="h-10 w-full">{item.badge ? t('Requested') : STATE_WORD[item.state] || t('Requested')}</Status>;
   }
   return (
     <li className="flex min-w-0 flex-col gap-1">
-      <Link to={to} className="group block">
+      <Link to={to} className="group relative block">
         {item.poster ? (
           <img src={item.poster} alt="" loading="lazy" className="aspect-[2/3] w-full rounded-sm object-cover" />
         ) : (
@@ -75,15 +105,17 @@ function Credit({ item, busy, onRequest }) {
             {item.title}
           </div>
         )}
+        <StatusBadge kind={item.kind} badge={item.badge} over />
         <div className="mt-1 line-clamp-2 h-10 text-sm leading-5 group-hover:underline" title={item.title}>{item.title}</div>
       </Link>
       <div className="h-4 truncate text-xs leading-4 text-zinc-500" title={item.role || undefined}>
-        {[item.year || 'Coming', item.role].filter(Boolean).join(' · ')}
+        {[item.year || t('Coming'), item.role].filter(Boolean).join(' · ')}
       </div>
       {/* Shows partly on the server say so above their button. */}
       <div className="h-4 truncate text-xs leading-4 text-zinc-500">
         {item.kind === 'tv' && item.state !== 'none' && item.state !== 'unknown' && item.state !== 'available' ? STATE_WORD[item.state] : ''}
       </div>
+      <BadgeProgress badge={item.badge} />
       <div className="mt-auto">{action}</div>
     </li>
   );
@@ -99,7 +131,7 @@ export function Bio({ text }) {
       {long && (
         <button type="button" className="inline-flex min-h-11 items-center text-sm text-amber-300 hover:underline" aria-expanded={open}
           onClick={() => setOpen((o) => !o)}>
-          {open ? 'Less' : 'More'}
+          {open ? t('Less') : t('More')}
         </button>
       )}
     </div>
@@ -112,6 +144,8 @@ function Details({ id }) {
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
   const [onlyMissing, setOnlyMissing] = useState(false);
+  // Badges move while the page is open (approvals, downloads).
+  const heard = useLive(liveIds(p ? p.credits.flatMap((g) => g.items) : []));
 
   const load = useCallback(async () => {
     try {
@@ -144,7 +178,7 @@ function Details({ id }) {
     return (
       <div className="space-y-4">
         <BackButton />
-        {error ? <p role="alert" className="text-sm text-red-400">{error}</p> : <p className="text-sm text-zinc-400">Loading…</p>}
+        {error ? <PageFailed message={error} onRetry={load} /> : <TitleLoading tall label={t('Loading…')} />}
       </div>
     );
   }
@@ -155,11 +189,18 @@ function Details({ id }) {
       <BackButton />
       <div className="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-4 gap-y-4 sm:grid-cols-[10rem_minmax(0,1fr)] md:grid-cols-[12rem_minmax(0,1fr)] md:gap-x-6 xl:grid-cols-[15rem_minmax(0,1fr)] xl:gap-x-8">
         <div className="md:row-span-2">
-          <BigPicture src={p.photo} alt={`Photo of ${p.name}`} />
+          {p.photo && p.photo_from !== 'tmdb' ? (
+            <CastPhoto person={p} badges={p.photo_badges !== false} className="aspect-[2/3] w-full" />
+          ) : p.photo ? (
+            <BigPicture src={p.photo} alt={t('Photo of {name}', { name: p.name })} />
+          ) : (
+            <CastPhoto person={p} className="aspect-[2/3] w-full" />
+          )}
+          <PhotoCredit credit={p.photo_credit} />
         </div>
         <div className="min-w-0 space-y-1">
           <h1 className="text-2xl font-semibold leading-tight">{p.name}</h1>
-          {p.known_for && <p className="text-sm text-zinc-400">Known for {p.known_for.toLowerCase()}</p>}
+          {p.known_for && <p className="text-sm text-zinc-400">{knownForWords(p.known_for)}</p>}
           {lifeLines(p).map((line) => (
             <p key={line} className="text-sm text-zinc-400">{line}</p>
           ))}
@@ -177,32 +218,30 @@ function Details({ id }) {
       <div className="flex flex-wrap items-center gap-4">
         <label className="flex min-h-[44px] items-center gap-2 text-sm">
           <input type="checkbox" role="switch" checked={onlyMissing} onChange={(e) => setOnlyMissing(e.target.checked)} />
-          Only missing
+          {t('Only missing')}
         </label>
         {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
         {notice && <p role="status" className="text-sm text-emerald-400">{notice}</p>}
       </div>
       {p.server_note && <p className="text-xs text-zinc-500">{p.server_note}</p>}
-      {groups.length === 0 && <p className="text-sm text-zinc-400">TMDB lists nothing they were in or made yet.</p>}
+      {groups.length === 0 && <p className="text-sm text-zinc-400">{t('TMDB lists nothing they were in or made yet.')}</p>}
       {groups.map((g) => (
         <section key={g.id} aria-label={g.title}>
           <h2 className="mb-3 text-lg font-medium">
-            {g.title} <span className="text-sm font-normal text-zinc-500">({onlyMissing ? `${g.shown.length} of ${g.count}` : g.count})</span>
+            {g.title} <span className="text-sm font-normal text-zinc-500">({onlyMissing ? t('{shown} of {count}', { shown: g.shown.length, count: g.count }) : g.count})</span>
           </h2>
           {g.shown.length === 0 ? (
-            <p className="text-sm text-zinc-500">Nothing missing here.</p>
+            <p className="text-sm text-zinc-500">{t('Nothing missing here.')}</p>
           ) : (
             <PosterGrid>
               {g.shown.map((item) => (
-                <Credit key={`${item.kind}-${item.tmdb_id}`} item={item} busy={busy} onRequest={request} />
+                <Credit key={`${item.kind}-${item.tmdb_id}`} item={item} heard={heard} busy={busy} onRequest={request} />
               ))}
             </PosterGrid>
           )}
         </section>
       ))}
-      <p className="text-xs text-zinc-500">
-        Details come from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.
-      </p>
+      <TmdbCredit what={t('Details come from TMDB.')} />
     </article>
   );
 }

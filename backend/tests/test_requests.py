@@ -76,8 +76,19 @@ def test_saved_connection_never_shows_the_key(admin_client, arr):
         "quality_profile_id": 7,
         "quality_profile_name": "Space saver",
         "minimum_availability": "released",
+        "tags": [],
+        "tag_requester": False,
+        "anime_root_folder": None,
+        "anime_quality_profile_id": None,
+        "anime_quality_profile_name": None,
+        "anime_tags": [],
         "api_key_set": True,
         "ready": True,
+        "id": 1,
+        "name": "Radarr",
+        "service": "radarr",
+        "is_4k": False,
+        "is_default": True,
     }
     every = admin_client.get("/api/settings/services").json()
     assert every["sonarr"]["ready"] is False

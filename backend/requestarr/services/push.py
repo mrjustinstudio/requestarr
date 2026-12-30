@@ -27,6 +27,7 @@ from ..config import settings
 from ..db import SessionLocal
 from ..models import PushDevice, User, utcnow
 from . import config
+from .words import Words, now, say
 
 log = logging.getLogger(__name__)
 
@@ -41,23 +42,31 @@ CHANNEL = "alerts"
 
 
 class PushError(Exception):
-    pass
+    def __init__(self, message: Words | str):
+        super().__init__(now(message))
+        self.words = message
+
+    def __str__(self) -> str:
+        return now(self.words)
 
 
 def token_ok(token: str | None) -> bool:
     return bool(token and TOKEN.match(token))
 
 
-def register(db: Session, user: User, token: str, platform: str | None) -> None:
+def register(
+    db: Session, user: User, token: str, platform: str | None, sign_in_id: int | None = None
+) -> None:
     device = db.scalar(select(PushDevice).where(PushDevice.token == token))
     if device is None:
         device = PushDevice(token=token)
         db.add(device)
     elif device.user_id != user.id:
-        log.info("A phone moved from profile %s to profile %s", device.user_id, user.id)
+        log.info("A phone moved from user %s to user %s", device.user_id, user.id)
     device.user_id = user.id
     device.platform = platform if platform in PLATFORMS else None
     device.session_epoch = user.session_epoch or 0
+    device.sign_in_id = sign_in_id
     device.seen_at = utcnow()
     db.flush()
     extra = db.scalars(
@@ -69,7 +78,7 @@ def register(db: Session, user: User, token: str, platform: str | None) -> None:
     if extra:
         db.execute(delete(PushDevice).where(PushDevice.id.in_(extra)))
     db.commit()
-    log.info("Profile %s signed up a phone for alerts", user.id)
+    log.info("User %s signed up a phone for alerts", user.id)
 
 
 def forget(db: Session, user: User, token: str) -> bool:
@@ -123,9 +132,9 @@ def send(tokens: list[str], title: str, body: str | None, link: str | None) -> i
         with httpx.Client(transport=config.TRANSPORT, timeout=TIMEOUT) as c:
             r = c.post(PUSH_URL, json=messages, headers=headers)
     except httpx.HTTPError as e:
-        raise PushError(f"Couldn't reach Expo's push service ({e.__class__.__name__}).") from e
+        raise PushError(say("Couldn't reach Expo's push service ({why}).", why=e.__class__.__name__)) from e
     if r.status_code >= 400:
-        raise PushError(f"Expo's push service said no ({r.status_code}).")
+        raise PushError(say("Expo's push service said no ({status}).", status=r.status_code))
     try:
         tickets = r.json().get("data") or []
     except (ValueError, AttributeError):

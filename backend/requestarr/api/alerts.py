@@ -15,8 +15,9 @@ from sqlalchemy.orm import Session
 
 from ..auth import current_user
 from ..db import get_session
-from ..models import Alert, User, utcnow
-from ..services import alerts, push
+from ..models import Alert, AlertTarget, User, utcnow
+from ..services import alerts, outgoing, personal, push, webpush
+from ..services.words import tr
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["alerts"])
@@ -102,6 +103,11 @@ def _prefs(db: Session, user: User) -> dict:
         "push_events": sorted(alerts.push_events(user)),
         # Phones signed up for this person's alerts.
         "push_devices": push.count(db, user),
+        # Browsers signed up for them (My account, Alerts in this browser).
+        "browsers": webpush.count(db, user),
+        # Their own Telegram, Pushover, Pushbullet, ntfy and Discord mention.
+        "channels": [personal.out(t) for t in personal.mine(db, user)],
+        "channel_kinds": personal.kinds_for(db),
     }
 
 
@@ -116,13 +122,13 @@ def save_prefs(
 ) -> dict:
     email = (body.email or "").strip() or None
     if email and not alerts.email_ok(email):
-        raise HTTPException(status_code=422, detail="That doesn't look like an email address.")
+        raise HTTPException(status_code=422, detail=tr("That doesn't look like an email address."))
     if body.email_alerts and not email:
-        raise HTTPException(status_code=422, detail="Add your email address to get alerts by email.")
+        raise HTTPException(status_code=422, detail=tr("Add your email address to get alerts by email."))
     mine = {c["event"] for c in alerts.choices_for(user)}
     for chosen in (body.email_events, body.push_events):
         if chosen is not None and any(e not in mine for e in chosen):
-            raise HTTPException(status_code=422, detail="Pick alerts from the list.")
+            raise HTTPException(status_code=422, detail=tr("Pick alerts from the list."))
     if body.email_events is not None:
         user.email_events = ",".join(e for e in alerts.EVENTS if e in body.email_events)
     if body.push_events is not None:
@@ -130,7 +136,7 @@ def save_prefs(
     user.email = email
     user.email_alerts = body.email_alerts
     db.commit()
-    log.info("Profile %s changed its email alerts", user.id)
+    log.info("User %s changed their email alerts", user.id)
     return _prefs(db, user)
 
 
@@ -139,14 +145,20 @@ class PushPhone(BaseModel):
     platform: str | None = Field(default=None, max_length=16)
 
 
+def _sign_in(request: Request) -> int | None:
+    """The sign-in this came from (none for a reverse proxy's)."""
+    return getattr(request.state, "sign_in_id", None)
+
+
 @router.post("/account/push")
 def add_phone(
-    body: PushPhone, user: User = Depends(current_user), db: Session = Depends(get_session)
+    body: PushPhone, request: Request, user: User = Depends(current_user), db: Session = Depends(get_session)
 ) -> dict:
-    """The phone app signs its phone up for this person's alerts."""
+    """The phone app signs its phone up for this person's alerts, each time
+    it opens: so they belong to this sign-in, and signing it out stops them."""
     if not push.token_ok(body.token):
-        raise HTTPException(status_code=422, detail="That isn't a phone alert token.")
-    push.register(db, user, body.token, body.platform)
+        raise HTTPException(status_code=422, detail=tr("That isn't a phone alert token."))
+    push.register(db, user, body.token, body.platform, _sign_in(request))
     return _prefs(db, user)
 
 
@@ -159,8 +171,170 @@ def forget_phone(
     push.forget(db, user, body.token)
 
 
+class Browser(BaseModel):
+    endpoint: str = Field(min_length=10, max_length=1000)
+    p256dh: str | None = Field(default=None, max_length=200)
+    auth: str | None = Field(default=None, max_length=100)
+
+
+@router.get("/account/browser")
+def browser_key(user: User = Depends(current_user), db: Session = Depends(get_session)) -> dict:
+    """The key a browser signs up for alerts with."""
+    return {"public_key": webpush.public_key(db)}
+
+
+@router.post("/account/browser")
+def add_browser(
+    body: Browser, request: Request, user: User = Depends(current_user), db: Session = Depends(get_session)
+) -> dict:
+    """This browser shows this person's alerts from now on."""
+    if not webpush.endpoint_ok(body.endpoint):
+        raise HTTPException(
+            status_code=422, detail=tr("That browser's push service isn't one Requestarr knows.")
+        )
+    if not webpush.keys_ok(body.p256dh, body.auth):
+        raise HTTPException(
+            status_code=422, detail=tr("The browser's alert keys didn't look right. Try again.")
+        )
+    webpush.register(db, user, body.endpoint, body.p256dh, body.auth, _sign_in(request))
+    return _prefs(db, user)
+
+
+@router.post("/account/browser/check")
+def check_browser(
+    body: Browser, request: Request, user: User = Depends(current_user), db: Session = Depends(get_session)
+) -> dict:
+    """Whether this browser gets this person's alerts. The endpoint goes in
+    the body, never the address, so it stays out of logs. The website asks
+    each time it opens, so the alerts belong to this sign-in."""
+    return {"on": webpush.has(db, user, body.endpoint, _sign_in(request))}
+
+
+@router.post("/account/browser/forget")
+def forget_browser(
+    body: Browser, user: User = Depends(current_user), db: Session = Depends(get_session)
+) -> dict:
+    webpush.forget(db, user, body.endpoint)
+    return _prefs(db, user)
+
+
+class NewChannel(BaseModel):
+    kind: str = Field(max_length=16)
+    name: str | None = Field(default=None, max_length=64)
+    url: str = Field(default="", max_length=300)
+    secret: str | None = Field(default=None, max_length=200)
+    events: list[str] = Field(max_length=20)
+
+
+class ChannelChange(BaseModel):
+    name: str | None = Field(default=None, max_length=64)
+    events: list[str] | None = Field(default=None, max_length=20)
+    enabled: bool | None = None
+
+
+def _channel(db: Session, user: User, channel_id: int) -> AlertTarget:
+    t = db.get(AlertTarget, channel_id)
+    if t is None or t.user_id != user.id:
+        raise HTTPException(status_code=404, detail=tr("No such alert channel."))
+    return t
+
+
+@router.post("/account/channels", status_code=201)
+def add_channel(
+    body: NewChannel, user: User = Depends(current_user), db: Session = Depends(get_session)
+) -> dict:
+    """One of your own alert channels. Ten at most."""
+    if personal.count(db, user) >= personal.MAX_PER_PERSON:
+        raise HTTPException(status_code=422, detail=tr("That's 10 already. Remove one first."))
+    try:
+        url, secret = personal.check(db, user, body.kind, body.url, body.secret)
+        t = AlertTarget(
+            kind=body.kind,
+            name=outgoing.check_name(body.name or personal.LABELS[body.kind]),
+            url=url,
+            secret=secret,
+            events=personal.check_events(user, body.events),
+            user_id=user.id,
+        )
+    except outgoing.TargetProblem as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+    db.add(t)
+    db.commit()
+    log.info("User %s added their own %s alerts", user.id, t.kind)
+    return personal.out(t)
+
+
+@router.patch("/account/channels/{channel_id}")
+def change_channel(
+    channel_id: int,
+    body: ChannelChange,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_session),
+) -> dict:
+    t = _channel(db, user, channel_id)
+    try:
+        if body.name is not None:
+            t.name = outgoing.check_name(body.name)
+        if body.events is not None:
+            t.events = personal.check_events(user, body.events)
+        if body.enabled is not None:
+            t.enabled = body.enabled
+    except outgoing.TargetProblem as e:
+        db.rollback()
+        raise HTTPException(status_code=e.status_code, detail=str(e)) from e
+    db.commit()
+    return personal.out(t)
+
+
+@router.delete("/account/channels/{channel_id}", status_code=204)
+def remove_channel(
+    channel_id: int, user: User = Depends(current_user), db: Session = Depends(get_session)
+) -> None:
+    db.delete(_channel(db, user, channel_id))
+    db.commit()
+
+
 TESTS_PER_HOUR = 10
 _tests_lock = threading.Lock()
+
+
+def _allow_test(request: Request, user: User) -> None:
+    """At most 10 tests an hour per person, so none can flood anyone."""
+    sent: dict[int, deque] = request.app.state.__dict__.setdefault("test_alerts", {})
+    now = time.monotonic()
+    with _tests_lock:
+        q = sent.setdefault(user.id, deque())
+        while q and now - q[0] > 3600:
+            q.popleft()
+        if len(q) >= TESTS_PER_HOUR:
+            raise HTTPException(
+                status_code=429, detail=tr("That's enough tests for now. Try again in an hour.")
+            )
+        q.append(now)
+
+
+@router.post("/account/channels/{channel_id}/test")
+def test_channel(
+    channel_id: int, request: Request, user: User = Depends(current_user), db: Session = Depends(get_session)
+) -> dict:
+    t = _channel(db, user, channel_id)
+    if t.kind == personal.TARGET_DISCORD:
+        raise HTTPException(status_code=422, detail=tr("A mention comes with the server's Discord alerts."))
+    _allow_test(request, user)
+    link = alerts._full_link(alerts.get_settings(db), "/alerts")
+    try:
+        outgoing.test(db, personal.ready_copy(db, t), link)
+    except outgoing.TargetProblem as e:
+        t.last_sent_at, t.last_ok, t.last_error = utcnow(), False, str(e)[:500]
+        db.commit()
+        return {"ok": False, "detail": str(e), "channel": personal.out(t)}
+    t.last_sent_at, t.last_ok, t.last_error = utcnow(), True, None
+    db.commit()
+    return {
+        "ok": True,
+        "detail": tr("Sent. Look in {name}.", name=tr(personal.LABELS[t.kind])),
+        "channel": personal.out(t),
+    }
 
 
 @router.post("/account/alerts/test")
@@ -169,13 +343,5 @@ def test_alert(
 ) -> dict:
     """Send yourself a test alert: to the Alerts page, and by email if yours
     is turned on. At most 10 an hour, so it can't be used to flood a mailbox."""
-    sent: dict[int, deque] = request.app.state.__dict__.setdefault("test_alerts", {})
-    now = time.monotonic()
-    with _tests_lock:
-        q = sent.setdefault(user.id, deque())
-        while q and now - q[0] > 3600:
-            q.popleft()
-        if len(q) >= TESTS_PER_HOUR:
-            raise HTTPException(status_code=429, detail="That's enough tests for now. Try again in an hour.")
-        q.append(now)
+    _allow_test(request, user)
     return alerts.test_alert(db, user)

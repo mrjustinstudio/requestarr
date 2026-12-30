@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import html
 import logging
 import secrets
 import sys
@@ -10,20 +11,28 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
+from starlette.middleware.gzip import GZipMiddleware
 
-from . import __version__, auth, logbuffer, runas
+from . import __version__, auth, logbuffer, runas, sessions
 from .api import account as account_api
 from .api import alerts as alerts_api
 from .api import apps as apps_api
 from .api import auth as auth_api
+from .api import backups as backups_api
+from .api import freeups as freeups_api
 from .api import hooks as hooks_api
+from .api import media as media_api
 from .api import ombi as ombi_api
+from .api import outgoing as outgoing_api
 from .api import problems as problems_api
 from .api import requests as requests_api
+from .api import roles as roles_api
+from .api import routing as routing_api
 from .api import searches as searches_api
+from .api import seerr as seerr_api
 from .api import service as service_api
 from .api import settings as settings_api
 from .api import system as system_api
@@ -37,12 +46,27 @@ from .passwords import hash_password
 from .privacy import add_privacy_page
 from .services import (  # noqa: F401  (alerts and unlisted listen for events)
     alerts,
+    along,
+    backups,
     discover,
+    eventlog,
+    jobs,
+    library,
+    lifecycle,
+    media,
+    people_sync,
     problem_files,
+    progress,
+    search_cache,
     titles,
     tracking,
     unlisted,
+    updates,
+    watching,
+    words,
 )
+from .services.words import keep
+from .textcheck import BrokenText
 from .trailer import add_trailer_page
 
 log = logging.getLogger("requestarr")
@@ -51,44 +75,118 @@ CONSOLE_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
 
 FIRST_CHECK_SECONDS = 60
-
-
-async def _check_regularly(minutes: int) -> None:
-    """Check approved requests every few minutes, starting a minute after
-    start-up. Webhooks start a check sooner."""
-    await asyncio.sleep(FIRST_CHECK_SECONDS)
-    while True:
-        try:
-            await asyncio.to_thread(tracking.check_now)
-        except Exception:
-            log.exception("Request check failed")
-        await asyncio.sleep(minutes * 60)
-
-
 FIRST_REFRESH_SECONDS = 20
+FIRST_BACKUP_SECONDS = 5 * 60
+FIRST_UPDATE_SECONDS = 2 * 60
+FIRST_PEOPLE_SECONDS = 10 * 60
+HOUR = 3600
 
 
-async def _refresh_discover_regularly(minutes: int) -> None:
-    """Keep Discover's saved lists fresh (Radarr's and Sonarr's libraries,
-    TMDB's and Open Library's lists), so pages don't wait on them."""
-    await asyncio.sleep(FIRST_REFRESH_SECONDS)
-    while True:
-        try:
-            await asyncio.to_thread(discover.refresh)
-            await asyncio.to_thread(titles.prune)
-        except Exception:
-            log.exception("Discover refresh failed")
-        await asyncio.sleep(minutes * 60)
+def _refresh_discover() -> None:
+    discover.refresh()
+    titles.prune()
 
 
-async def _read_report_inbox_regularly(seconds: int) -> None:
-    """Apply report changes dropped in data/reports/updates/."""
-    while True:
-        await asyncio.sleep(seconds)
-        try:
-            await asyncio.to_thread(problem_files.read_inbox_now)
-        except Exception:
-            log.exception("Reading the report inbox failed")
+def register_jobs() -> None:
+    """The timers (services/jobs.py), in the order the Status section lists
+    them. A setting of 0 turns one off.
+
+    - Requests: checked with Radarr, Sonarr, Bindarr and Arcadarr every few
+      minutes, starting a minute after start-up. Webhooks start a check
+      sooner.
+    - Discover: its saved lists (Radarr's and Sonarr's libraries, TMDB's and
+      Open Library's lists) kept fresh, so pages don't wait on them.
+    - Downloads: while something is downloading, each app's queue is read
+      every few seconds for the status badges' percent and time left
+      (services/progress.py). With nothing downloading it asks nobody.
+    - Media libraries: Plex, Jellyfin and Emby read every hour, so what's
+      there says where it lives and opens there (services/library.py).
+    - People: once a day, Plex's, Jellyfin's and Emby's people kept in step
+      with the profiles, where an admin turned it on (services/
+      people_sync.py).
+    - Watch history: Plex's plays read every 15 minutes, for what each
+      profile watched (services/watching.py; off in Settings, Watch history).
+    - Report inbox: report changes dropped in data/reports/updates/.
+    - Daily backup: looked at every hour; makes one when the last daily one
+      is a day old (and it's on in System, Backup).
+    - New version: GitHub asked once a day (unless it's off in System,
+      Updates)."""
+    jobs.JOBS.clear()
+    jobs.register(
+        "requests",
+        keep("Check requests"),
+        tracking.check_now,
+        lambda: settings.check_minutes * 60,
+        FIRST_CHECK_SECONDS,
+    )
+    jobs.register(
+        "discover",
+        keep("Refresh Discover"),
+        _refresh_discover,
+        lambda: settings.discover_refresh_minutes * 60,
+        FIRST_REFRESH_SECONDS,
+    )
+    jobs.register(
+        "live", keep("Follow downloads"), progress.tick, lambda: settings.live_seconds, FIRST_CHECK_SECONDS
+    )
+    jobs.register(
+        "library",
+        keep("Read media libraries"),
+        library.scan_all,
+        lambda: settings.library_seconds,
+        FIRST_CHECK_SECONDS,
+    )
+    jobs.register(
+        "people",
+        keep("Keep people in step"),
+        people_sync.run_now,
+        lambda: 24 * HOUR if settings.timers_on else 0,
+        FIRST_PEOPLE_SECONDS,
+    )
+    jobs.register(
+        "watched",
+        keep("Read watch history"),
+        watching.read_now,
+        lambda: settings.watch_seconds,
+        FIRST_CHECK_SECONDS,
+    )
+    jobs.register(
+        "along",
+        keep("Watch as you go"),
+        along.run_now,
+        lambda: settings.watch_seconds,
+        FIRST_CHECK_SECONDS + 60,
+    )
+    jobs.register(
+        "reports",
+        keep("Read the report inbox"),
+        problem_files.read_inbox_now,
+        lambda: settings.report_inbox_seconds,
+        settings.report_inbox_seconds,
+    )
+    jobs.register(
+        "backup",
+        keep("Daily backup"),
+        backups.make_daily_if_due,
+        lambda: HOUR if settings.timers_on else 0,
+        FIRST_BACKUP_SECONDS,
+    )
+    jobs.register(
+        "events",
+        keep("Tidy the events list"),
+        eventlog.prune_old,
+        lambda: 24 * HOUR if settings.timers_on else 0,
+        FIRST_BACKUP_SECONDS + 60,
+    )
+    jobs.register(
+        "sign_ins",
+        keep("Clear sign-ins that ran out"),
+        sessions.clear_old_now,
+        lambda: 24 * HOUR if settings.timers_on else 0,
+        FIRST_BACKUP_SECONDS + 120,
+    )
+    jobs.register("update", keep("Look for a new version"), updates.check_now,
+                  lambda: 24 * HOUR if settings.timers_on else 0, FIRST_UPDATE_SECONDS)  # fmt: skip
 
 
 @asynccontextmanager
@@ -101,18 +199,22 @@ async def lifespan(app: FastAPI):
             auth.setup_code(app)
     await asyncio.to_thread(problem_files.refresh_now)
     await asyncio.to_thread(unlisted.refresh_now)
-    tasks = []
-    if settings.check_minutes > 0:
-        tasks.append(asyncio.create_task(_check_regularly(settings.check_minutes)))
-    if settings.discover_refresh_minutes > 0:
-        tasks.append(asyncio.create_task(_refresh_discover_regularly(settings.discover_refresh_minutes)))
-    if settings.report_inbox_seconds > 0:
-        tasks.append(asyncio.create_task(_read_report_inbox_regularly(settings.report_inbox_seconds)))
+    register_jobs()
+    tasks = jobs.start_all()
     try:
         yield
     finally:
         for task in tasks:
             task.cancel()
+
+
+# No request body is read past this, signed in or not: without a limit,
+# anyone who can reach the server could send one of any size (to the sign-in
+# page, say) and it would be kept in memory. Bigger ones get 413. Everything
+# but the two uploads is far smaller (the largest, a media server import of
+# 2,000 people, is about 200 KB); the photo and backup uploads set their own
+# (api/account.py, api/backups.py).
+MAX_BODY = 1024 * 1024
 
 
 def create_app() -> FastAPI:
@@ -121,17 +223,26 @@ def create_app() -> FastAPI:
         title="Requestarr",
         version=__version__,
         lifespan=lifespan,
+        max_body_size=MAX_BODY,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
     )
     app.state.login_throttle = LoginThrottle()
+    # Plex sign-ins waiting to be approved on plex.tv.
+    app.state.plex_pins = media.PinBook()
+    app.state.search_pace = search_cache.SearchPace()
 
     @app.middleware("http")
     async def same_origin_only(request: Request, call_next):
-        if request.method in UNSAFE and request.url.path.startswith("/api/") and not from_this_site(request):
+        if (
+            request.method in UNSAFE
+            and route_path(request).startswith("/api/")
+            and not from_this_site(request)
+        ):
             return JSONResponse(
-                {"detail": "That came from another site, so Requestarr turned it down."}, status_code=403
+                {"detail": words.tr("That came from another site, so Requestarr turned it down.")},
+                status_code=403,
             )
         return await call_next(request)
 
@@ -147,34 +258,132 @@ def create_app() -> FastAPI:
         h.setdefault("Cross-Origin-Opener-Policy", "same-origin")
         if request.url.scheme == "https":
             h.setdefault("Strict-Transport-Security", "max-age=31536000")
-        if request.url.path.startswith("/api/"):
+        if route_path(request).startswith("/api/"):
             h.setdefault("Cache-Control", "no-store")
         return response
 
     for module in (
         auth_api,
+        backups_api,
         users_api,
         requests_api,
+        freeups_api,
         searches_api,
         problems_api,
         alerts_api,
         account_api,
         hooks_api,
         ombi_api,
+        seerr_api,
         apps_api,
+        outgoing_api,
+        media_api,
         settings_api,
+        routing_api,
         service_api,
         system_api,
+        roles_api,
     ):
         app.include_router(module.router, prefix="/api")
+
+    @app.exception_handler(OverflowError)
+    async def too_big(_request: Request, exc: OverflowError):
+        """A number too big for the database (an id past 2^63, say): the
+        asker's mistake, so 422, never a 500. Any other OverflowError (a bad
+        date from a media server, say) is still a 500, logged, a fault to
+        look at."""
+        if "too large to convert to SQLite INTEGER" in str(exc):
+            return JSONResponse({"detail": words.tr("That number is too big.")}, status_code=422)
+        raise exc
+
+    @app.exception_handler(UnicodeEncodeError)
+    async def broken_text(request: Request, exc: UnicodeEncodeError):
+        """Text with a broken character (textcheck.py) can't be saved: 422.
+        Any other UnicodeEncodeError is a fault, so it stays a 500."""
+        if getattr(request.state, "broken_text", False):
+            return JSONResponse(
+                {"detail": words.tr("The text has a broken character in it. Nothing was saved.")},
+                status_code=422,
+            )
+        raise exc
 
     add_privacy_page(app)
     add_trailer_page(app)
     _mount_web_ui(app)
-    # Added last, so it runs first: everything after it sees the visitor's
+    # The website's own scripts and styles go out compressed (the main
+    # script is about 800 KB, a quarter of that compressed).
+    app.add_middleware(AssetGZip)
+    # Notes JSON with a broken character, for broken_text above.
+    app.add_middleware(BrokenText, limit=MAX_BODY)
+    # Errors and labels come back in the language each request asks for.
+    app.add_middleware(words.RequestLanguage)
+    words.english_logs()
+    # Added late, so it runs early: everything after it sees the visitor's
     # address and scheme, not a trusted proxy's.
     app.add_middleware(auth.ForwardedFor)
+    if settings.url_base:
+        # Added last, so it runs first: the rest only sees paths under the base.
+        app.add_middleware(UnderBase, base=settings.url_base)
     return app
+
+
+class AssetGZip:
+    """Compresses the built scripts and styles under /assets/ for a browser
+    that asks for it. Only those: never an /api/ answer or index.html, which
+    can carry keys or other private text beside text a visitor chose
+    (BREACH-style guessing). Pictures are already compressed, and Starlette
+    leaves anything under 1 KB alone. Under a URL base the path still starts
+    with it (UnderBase sets root_path), so the base is left off first."""
+
+    def __init__(self, app):
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=1024)
+
+    async def __call__(self, scope, receive, send):
+        path, root = scope.get("path", ""), scope.get("root_path", "")
+        if root and path.startswith(root + "/"):
+            path = path[len(root) :]
+        if scope["type"] == "http" and path.startswith("/assets/"):
+            await self.gzip(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
+
+
+class UnderBase:
+    """Serves the app under settings.url_base (like /requestarr) for a
+    reverse proxy that passes the whole path on. A path under the base goes
+    to the app with the base as its root_path, so routes match as at the
+    root while request.url keeps the full address. The bare address and the
+    base without its slash go to the base; anything else isn't Requestarr's."""
+
+    def __init__(self, app, base: str) -> None:
+        self.app = app
+        self.base = base
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        path = scope["path"]
+        if path.startswith(self.base + "/"):
+            await self.app({**scope, "root_path": self.base}, receive, send)
+            return
+        if scope["type"] == "http" and path in ("", "/", self.base):
+            query = scope.get("query_string", b"").decode("latin-1")
+            target = self.base + "/" + (f"?{query}" if query else "")
+            # 307, not permanent: the base can change.
+            await RedirectResponse(target, status_code=307)(scope, receive, send)
+            return
+        if scope["type"] == "http":
+            await PlainTextResponse("Not found", status_code=404)(scope, receive, send)
+
+
+def route_path(request: Request) -> str:
+    """A request's path inside Requestarr, without the URL base."""
+    path, root = request.scope["path"], request.scope.get("root_path", "")
+    if root and path.startswith(root + "/"):
+        return path[len(root) :]
+    return path
 
 
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
@@ -202,6 +411,24 @@ def from_this_site(request: Request) -> bool:
     return urlsplit(origin).netloc.lower() in {h.lower() for h in hosts}
 
 
+_index_cache: dict[tuple, str] = {}
+
+
+def index_html(index: Path, base: str) -> str:
+    """The website's index.html, ready for the address it's served at. The
+    build writes its own files as ./name; they become {base}/name, so they
+    load from any page (/title/movie/603 too). A meta tag tells the website
+    its base, for its links and calls (the page allows no inline script).
+    Read again when the build changes."""
+    key = (str(index), index.stat().st_mtime_ns, base)
+    if key not in _index_cache:
+        text = index.read_text(encoding="utf-8").replace('="./', f'="{base}/')
+        meta = f'<meta name="requestarr-base" content="{html.escape(base)}" />'
+        _index_cache.clear()
+        _index_cache[key] = text.replace("</head>", f"  {meta}\n  </head>", 1)
+    return _index_cache[key]
+
+
 def _mount_web_ui(app: FastAPI) -> None:
     """Serve the built React app, with every non-API path falling back to
     index.html so the browser's router handles it."""
@@ -212,16 +439,18 @@ def _mount_web_ui(app: FastAPI) -> None:
     if assets.is_dir():
         app.mount("/assets", StaticFiles(directory=assets), name="assets")
     root = STATIC_DIR.resolve()
+    base = settings.url_base
 
     @app.get("/{path:path}", include_in_schema=False)
-    def web_ui(path: str) -> FileResponse:
+    def web_ui(path: str):
         if path == "api" or path.startswith("api/"):
             raise HTTPException(status_code=404, detail="Not found")
-        if path:
+        if path and path != "index.html":
             candidate = (STATIC_DIR / path).resolve()
             if candidate.is_file() and root in candidate.parents:
                 return FileResponse(candidate)
-        return FileResponse(index)
+        # Always asked for again, so a new version's files are found.
+        return HTMLResponse(index_html(index, base), headers={"Cache-Control": "no-cache"})
 
 
 def reset_password(username: str) -> int:
@@ -231,13 +460,13 @@ def reset_password(username: str) -> int:
     with SessionLocal() as db:
         user = db.scalar(select(User).where(User.username_key == username_key(username)))
         if user is None:
-            print(f"No profile named {username!r}.", file=sys.stderr)
+            print(f"No user named {username!r}.", file=sys.stderr)
             return 1
         temp = secrets.token_urlsafe(12)
         user.password_hash = hash_password(temp)
         user.must_change_password = True
         user.is_active = True
-        user.session_epoch += 1
+        sessions.end_everywhere(db, user)
         db.commit()
     print(f"Temporary password for {username}: {temp}")
     print("It has to be changed at the next sign-in.")
@@ -249,7 +478,7 @@ def run() -> None:
     runas.drop_root()
     parser = argparse.ArgumentParser(prog="requestarr", description="Requestarr server")
     sub = parser.add_subparsers(dest="command")
-    rp = sub.add_parser("reset-password", help="Give a profile a temporary password")
+    rp = sub.add_parser("reset-password", help="Give a user a temporary password")
     rp.add_argument("username")
     args = parser.parse_args()
     logging.basicConfig(level=settings.log_level.upper(), format=CONSOLE_FORMAT)
@@ -282,6 +511,11 @@ def run() -> None:
         log_level=settings.log_level.lower(),
         log_config=log_config,
     )
+    if lifecycle.stopping() == "restart":
+        # Not 0: Docker's on-failure policy only starts a container again
+        # after a failed exit; unless-stopped and always do either way.
+        log.warning("Exiting with code %s so Docker starts Requestarr again", lifecycle.RESTART_EXIT)
+        sys.exit(lifecycle.RESTART_EXIT)
 
 
 if __name__ == "__main__":

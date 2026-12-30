@@ -40,7 +40,9 @@ def test_security_headers_and_no_public_api_docs(app):
         assert r.headers["strict-transport-security"].startswith("max-age=")
         assert r.headers["cross-origin-opener-policy"] == "same-origin"
         for path in ("/docs", "/redoc", "/openapi.json"):
-            assert c.get(path).status_code == 404, path
+            # 404, or the website's own page when it's built: never an API description.
+            r = c.get(path)
+            assert r.status_code == 404 or "swagger" not in r.text.lower() and '"openapi"' not in r.text, path
     with client_for(app) as c:
         assert "strict-transport-security" not in c.get("/api/auth/status").headers
 

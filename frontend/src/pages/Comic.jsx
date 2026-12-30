@@ -2,14 +2,17 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { api } from '../api.js';
 import { comicPath, comicPersonPath, requestedNotice } from '../kinds.js';
+import { NO_OPTIONS, optionsBody, optionsNotice } from '../requestOptions.js';
+import PageActions from '../components/PageActions.jsx';
 import {
-  COMIC_STATE, REQUEST_WORD, askable, comicBody, comicQuestion, coverDate, haveLine, issueLabel, lifeLine, plural,
+  COMIC_STATE, REQUEST_WORD, askable, comicBody, comicQuestion, coverDate, haveLine, issueCount, issueLabel, lifeLine,
   runLine,
 } from '../comics.js';
 import { BackButton, BigPicture, Status } from './Title.jsx';
 import { Bio } from './Person.jsx';
 import { PosterGrid, PosterRow } from '../components/Posters.jsx';
-import { ReportButton } from '../components/ReportProblem.jsx';
+import { PageFailed, TitleLoading } from '../components/PageStates.jsx';
+import { t, tp } from '../i18n.js';
 
 // Comics come from ComicVine, through Bindarr. A series run (ComicVine's
 // "volume"), a story arc or one issue is one request and counts as one comic.
@@ -23,19 +26,19 @@ export function ComicAction({ item, busy, onRequest, className = 'h-10 w-36', ca
     const many = item.scope !== 'issue';
     if (confirming) {
       return (
-        <div className="flex max-w-md flex-col gap-2 text-sm" role="group" aria-label="Confirm request">
+        <div className="flex max-w-md flex-col gap-2 text-sm" role="group" aria-label={t('Confirm request')}>
           <span>{comicQuestion(item)}</span>
           <div className="flex flex-wrap gap-2">
             <button className="btn h-10" disabled={busy} onClick={() => { setConfirming(false); onRequest(item); }}>
-              Yes, request
+              {t('Yes, request')}
             </button>
-            <button className="btn-quiet h-10" onClick={() => setConfirming(false)}>Cancel</button>
+            <button className="btn-quiet h-10" onClick={() => setConfirming(false)}>{t('Cancel')}</button>
           </div>
         </div>
       );
     }
     return (
-      <button className={`${look} ${className}`} disabled={busy} aria-label={`${REQUEST_WORD[item.scope]}: ${item.title}`}
+      <button className={`${look} ${className}`} disabled={busy} aria-label={t('{action}: {title}', { action: REQUEST_WORD[item.scope], title: item.title })}
         onClick={() => (many ? setConfirming(true) : onRequest(item))}>
         {REQUEST_WORD[item.scope]}
       </button>
@@ -43,12 +46,12 @@ export function ComicAction({ item, busy, onRequest, className = 'h-10 w-36', ca
   }
   if (item.joinable) {
     return (
-      <button className={`${look} ${className}`} disabled={busy} aria-label={`Notify me about ${item.title}`} onClick={() => onRequest(item)}>
-        Notify me
+      <button className={`${look} ${className}`} disabled={busy} aria-label={t('Notify me about {title}', { title: item.title })} onClick={() => onRequest(item)}>
+        {t('Notify me')}
       </button>
     );
   }
-  return <Status className={className}>{COMIC_STATE[item.state] || 'Requested'}</Status>;
+  return <Status className={className}>{COMIC_STATE[item.state] || t('Requested')}</Status>;
 }
 
 function Cover({ src, title }) {
@@ -77,7 +80,7 @@ function IssueCard({ issue, busy, onRequest, inRun }) {
 }
 
 function RunCard({ run, busy, onRequest }) {
-  const did = [run.roles?.join(', '), run.by_person ? plural(run.by_person, 'issue') : null].filter(Boolean).join(' · ');
+  const did = [run.roles?.join(', '), run.by_person ? issueCount(run.by_person) : null].filter(Boolean).join(' · ');
   return (
     <li className="flex min-w-0 flex-col gap-1">
       <Link to={comicPath(run.target)} className="group block">
@@ -114,7 +117,7 @@ function Creators({ people, title }) {
               <div className="mt-1 line-clamp-2 text-sm leading-5 group-hover:underline">{p.name}</div>
             </Link>
             <div className="line-clamp-2 text-xs text-zinc-500">
-              {p.roles?.length ? p.roles.join(', ') : p.count ? plural(p.count, 'issue') : ''}
+              {p.roles?.length ? p.roles.join(', ') : p.count ? issueCount(p.count) : ''}
             </div>
           </li>
         ))}
@@ -127,7 +130,7 @@ function OnlyMissing({ value, onChange }) {
   return (
     <label className="flex min-h-[44px] items-center gap-2 text-sm">
       <input type="checkbox" role="switch" checked={value} onChange={(e) => onChange(e.target.checked)} />
-      Only missing
+      {t('Only missing')}
     </label>
   );
 }
@@ -135,11 +138,13 @@ function OnlyMissing({ value, onChange }) {
 function Credit({ url }) {
   return (
     <p className="text-xs text-zinc-500">
-      Comic details come from{' '}
-      <a href={url || 'https://comicvine.gamespot.com/'} target="_blank" rel="noreferrer" className="underline hover:text-zinc-300">
-        ComicVine
-      </a>
-      , through Bindarr.
+      {t('Comic details come from {site}, through Bindarr.', {
+        site: (
+          <a href={url || 'https://comicvine.gamespot.com/'} target="_blank" rel="noreferrer" className="underline hover:text-zinc-300">
+            ComicVine
+          </a>
+        ),
+      })}
     </p>
   );
 }
@@ -149,6 +154,9 @@ function useComic(path) {
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
+  // Request options for the page's own Request (not the cards under it).
+  const [picks, setPicks] = useState(NO_OPTIONS);
+  const [people, setPeople] = useState(null);
 
   const load = useCallback(async () => {
     try {
@@ -163,12 +171,13 @@ function useComic(path) {
     load();
   }, [load]);
 
-  const request = async (item) => {
+  const request = async (item, chosen = NO_OPTIONS) => {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      setNotice(requestedNotice(await api('/requests', { method: 'POST', body: comicBody(item) })));
+      const req = await api('/requests', { method: 'POST', body: { ...comicBody(item), ...optionsBody(chosen) } });
+      setNotice(optionsNotice(req, people || [], chosen) || requestedNotice(req));
       await load();
     } catch (err) {
       setError(err.message);
@@ -176,14 +185,25 @@ function useComic(path) {
       setBusy(false);
     }
   };
-  return { page, error, notice, busy, request };
+  const options = { value: picks, onChange: setPicks, people, onPeople: setPeople };
+  return { page, error, notice, busy, request, options };
 }
 
-function Waiting({ error, what }) {
+// The page's own Request in one row with "…" (Request options, and Report
+// a problem for an issue on the server).
+function PageAction({ item, busy, request, options, report = false }) {
+  return (
+    <PageActions item={{ ...item, kind: 'comic' }} title={item.title} options={askable(item) ? options : null} report={report ? { ...item, kind: 'comic' } : null}>
+      <ComicAction item={item} busy={busy} onRequest={(it) => request(it, options.value)} />
+    </PageActions>
+  );
+}
+
+function Waiting({ error, loading }) {
   return (
     <div className="space-y-4">
       <BackButton />
-      {error ? <p role="alert" className="text-sm text-red-400">{error}</p> : <p className="text-sm text-zinc-400">Loading {what}…</p>}
+      {error ? <PageFailed message={error} /> : <TitleLoading tall label={loading} />}
     </div>
   );
 }
@@ -223,9 +243,9 @@ function IssueList({ title, issues, busy, onRequest, inRun }) {
         <OnlyMissing value={onlyMissing} onChange={setOnlyMissing} />
       </div>
       {issues.length === 0 ? (
-        <p className="text-sm text-zinc-500">ComicVine lists no issues yet.</p>
+        <p className="text-sm text-zinc-500">{t('ComicVine lists no issues yet.')}</p>
       ) : shown.length === 0 ? (
-        <p className="text-sm text-zinc-500">Nothing missing here.</p>
+        <p className="text-sm text-zinc-500">{t('Nothing missing here.')}</p>
       ) : (
         <PosterGrid>
           {shown.map((i) => (
@@ -238,53 +258,53 @@ function IssueList({ title, issues, busy, onRequest, inRun }) {
 }
 
 function RunPage({ id }) {
-  const { page, error, notice, busy, request } = useComic(`/comic/run/${id}`);
-  if (!page) return <Waiting error={error} what="the run" />;
+  const { page, error, notice, busy, request, options } = useComic(`/comic/run/${id}`);
+  if (!page) return <Waiting error={error} loading={t('Loading the run…')} />;
   return (
     <article className="space-y-8">
       <BackButton />
-      <Header picture={page.poster} alt={`Cover of ${page.title}`} text={page.description || page.deck}>
+      <Header picture={page.poster} alt={t('Cover of {title}', { title: page.title })} text={page.description || page.deck}>
         <h1 className="text-2xl font-semibold leading-tight">{page.title}</h1>
         <p className="text-sm text-zinc-400">{runLine(page)}</p>
         {haveLine(page) && <p className="text-sm text-zinc-400">{haveLine(page)}</p>}
-        {page.followed && <p className="text-sm text-zinc-400">Followed: new issues come on their own.</p>}
-        <ComicAction item={page} busy={busy} onRequest={request} />
+        {page.followed && <p className="text-sm text-zinc-400">{t('Followed: new issues come on their own.')}</p>}
+        <PageAction item={page} busy={busy} request={request} options={options} />
       </Header>
       <Notices error={error} notice={notice} />
-      <Creators people={page.people} title="Creators" />
-      <IssueList title="Issues" issues={page.issues} busy={busy} onRequest={request} inRun />
+      <Creators people={page.people} title={t('Creators')} />
+      <IssueList title={t('Issues')} issues={page.issues} busy={busy} onRequest={request} inRun />
       <Credit url={page.site_url} />
     </article>
   );
 }
 
 function IssuePage({ id }) {
-  const { page, error, notice, busy, request } = useComic(`/comic/issue/${id}`);
-  if (!page) return <Waiting error={error} what="the issue" />;
+  const { page, error, notice, busy, request, options } = useComic(`/comic/issue/${id}`);
+  if (!page) return <Waiting error={error} loading={t('Loading the issue…')} />;
   const run = page.run;
+  const runLink = run && <Link to={comicPath(run.target)} className="text-amber-300 underline">{run.name}</Link>;
   return (
     <article className="space-y-8">
       <BackButton />
-      <Header picture={page.poster} alt={`Cover of ${page.title}`} text={page.description || page.deck}>
+      <Header picture={page.poster} alt={t('Cover of {title}', { title: page.title })} text={page.description || page.deck}>
         <h1 className="text-2xl font-semibold leading-tight">{page.title}</h1>
         {coverDate(page.cover_date) && <p className="text-sm text-zinc-400">{coverDate(page.cover_date)}</p>}
         {run && (
           <p className="text-sm text-zinc-400">
-            Part of{' '}
-            <Link to={comicPath(run.target)} className="text-amber-300 hover:underline">{run.name}</Link>
-            {run.followed ? ' (followed: new issues come on their own)' : run.requested ? ' (the whole run is requested)' : ''}
+            {run.followed
+              ? t('Part of {run} (followed: new issues come on their own)', { run: runLink })
+              : run.requested
+                ? t('Part of {run} (the whole run is requested)', { run: runLink })
+                : t('Part of {run}', { run: runLink })}
           </p>
         )}
-        <ComicAction item={page} busy={busy} onRequest={request} />
-        <div className="flex flex-wrap gap-2">
-          <ReportButton item={page} />
-        </div>
+        <PageAction item={page} busy={busy} request={request} options={options} report />
       </Header>
       <Notices error={error} notice={notice} />
-      <Creators people={page.credits} title="Creators" />
+      <Creators people={page.credits} title={t('Creators')} />
       {page.arcs?.length > 0 && (
-        <section aria-label="Story arcs">
-          <h2 className="mb-2 text-lg font-medium">Story arcs</h2>
+        <section aria-label={t('Story arcs')}>
+          <h2 className="mb-2 text-lg font-medium">{t('Story arcs')}</h2>
           <ul className="flex flex-wrap gap-2">
             {page.arcs.map((a) => (
               <li key={a.id}>
@@ -300,20 +320,20 @@ function IssuePage({ id }) {
 }
 
 function ArcPage({ id }) {
-  const { page, error, notice, busy, request } = useComic(`/comic/arc/${id}`);
-  if (!page) return <Waiting error={error} what="the story arc" />;
-  const line = ['Story arc', page.publisher, page.issue_count ? plural(page.issue_count, 'issue') : null].filter(Boolean).join(' · ');
+  const { page, error, notice, busy, request, options } = useComic(`/comic/arc/${id}`);
+  if (!page) return <Waiting error={error} loading={t('Loading the story arc…')} />;
+  const line = [t('Story arc'), page.publisher, page.issue_count ? issueCount(page.issue_count) : null].filter(Boolean).join(' · ');
   return (
     <article className="space-y-8">
       <BackButton />
-      <Header picture={page.poster} alt={`Picture for ${page.title}`} text={page.description || page.deck}>
+      <Header picture={page.poster} alt={t('Picture for {title}', { title: page.title })} text={page.description || page.deck}>
         <h1 className="text-2xl font-semibold leading-tight">{page.title}</h1>
         <p className="text-sm text-zinc-400">{line}</p>
         {haveLine(page) && <p className="text-sm text-zinc-400">{haveLine(page)}</p>}
-        <ComicAction item={page} busy={busy} onRequest={request} />
+        <PageAction item={page} busy={busy} request={request} options={options} />
       </Header>
       <Notices error={error} notice={notice} />
-      <IssueList title="Issues, in reading order" issues={page.issues} busy={busy} onRequest={request} />
+      <IssueList title={t('Issues, in reading order')} issues={page.issues} busy={busy} onRequest={request} />
       <Credit url={page.site_url} />
     </article>
   );
@@ -322,20 +342,20 @@ function ArcPage({ id }) {
 function PersonPage({ id }) {
   const { page, error, notice, busy, request } = useComic(`/comic/person/${id}`);
   const [onlyMissing, setOnlyMissing] = useState(false);
-  if (!page) return <Waiting error={error} what="their comics" />;
-  const facts = [lifeLine(page), page.country, page.issue_count ? plural(page.issue_count, 'issue') : null].filter(Boolean).join(' · ');
+  if (!page) return <Waiting error={error} loading={t('Loading their comics…')} />;
+  const facts = [lifeLine(page), page.country, page.issue_count ? issueCount(page.issue_count) : null].filter(Boolean).join(' · ');
   const unsorted = page.groups.some((g) => g.role === 'More runs');
   return (
     <article className="space-y-8">
       <BackButton />
-      <Header picture={page.photo} alt={`Photo of ${page.name}`} text={page.bio || page.deck}>
+      <Header picture={page.photo} alt={t('Photo of {name}', { name: page.name })} text={page.bio || page.deck}>
         <h1 className="text-2xl font-semibold leading-tight">{page.name}</h1>
         {facts && <p className="text-sm text-zinc-400">{facts}</p>}
-        <p className="text-sm text-zinc-400">{plural(page.total, 'series run')}</p>
+        <p className="text-sm text-zinc-400">{tp(page.total, '{n} series run', '{n} series runs')}</p>
       </Header>
       <Notices error={error} notice={notice} />
       {page.total === 0 ? (
-        <p className="text-sm text-zinc-400">ComicVine lists no series runs for {page.name}.</p>
+        <p className="text-sm text-zinc-400">{t('ComicVine lists no series runs for {name}.', { name: page.name })}</p>
       ) : (
         <>
           <OnlyMissing value={onlyMissing} onChange={setOnlyMissing} />
@@ -347,7 +367,7 @@ function PersonPage({ id }) {
                   {g.role} <span className="text-sm font-normal text-zinc-500">({g.runs.length})</span>
                 </h2>
                 {shown.length === 0 ? (
-                  <p className="text-sm text-zinc-500">Nothing missing here.</p>
+                  <p className="text-sm text-zinc-500">{t('Nothing missing here.')}</p>
                 ) : (
                   <PosterGrid>
                     {shown.map((r) => (
@@ -360,7 +380,7 @@ function PersonPage({ id }) {
           })}
           {unsorted && (
             <p className="text-xs text-zinc-500">
-              ComicVine gives someone's role issue by issue, so only their busiest runs are sorted by role.
+              {t("ComicVine gives someone's role issue by issue, so only their busiest runs are sorted by role.")}
             </p>
           )}
         </>
@@ -379,7 +399,7 @@ export default function ComicPage() {
     return (
       <div className="space-y-4">
         <BackButton />
-        <p className="text-sm text-zinc-400">That comic page doesn't exist.</p>
+        <p className="text-sm text-zinc-400">{t("That comic page doesn't exist.")}</p>
       </div>
     );
   }

@@ -34,13 +34,15 @@ from ..models import (
     STATUS_DECLINED,
     STATUS_DOWNLOADING,
     STATUS_FAILED,
+    STATUS_FREED,
     STATUS_PENDING,
     STATUS_REMOVED,
     MediaRequest,
     ServiceKey,
     User,
 )
-from ..services import apps, requesting
+from ..services import apps, media, requesting
+from ..services.words import tr
 from .common import username_key
 
 router = APIRouter(prefix="/service", tags=["service"])
@@ -73,7 +75,7 @@ def calling_app(key: str | None = Depends(APP_KEY), db: Session = Depends(get_se
     if row is None:
         raise HTTPException(
             status_code=401,
-            detail="That app key isn't right. An admin makes one in Requestarr's Settings, under Apps.",
+            detail=tr("That app key isn't right. An admin makes one in Requestarr's Settings, under Apps."),
         )
     return row
 
@@ -92,16 +94,18 @@ def asking_profile(
 ) -> User:
     name = _named(who)
     if not name:
-        raise HTTPException(status_code=422, detail="Say whose request it is (X-Requestarr-User).")
+        raise HTTPException(status_code=422, detail=tr("Say whose request it is (X-Requestarr-User)."))
     user = _find(db, name)
     if user is None:
-        raise HTTPException(status_code=404, detail=f"No Requestarr profile named {name}.")
-    if user.must_change_password or not user.password_hash:
+        raise HTTPException(status_code=404, detail=tr("No Requestarr user named {name}.", name=name))
+    if user.must_change_password or not media.can_sign_in(db, user):
         # Not set up yet (an Ombi import, or a temporary password): other
         # apps can't act for it until its owner has signed in.
         raise HTTPException(
             status_code=403,
-            detail=f"{name} has to sign in to Requestarr once before other apps can ask for them.",
+            detail=tr(
+                "{name} has to sign in to Requestarr once before other apps can ask for them.", name=name
+            ),
         )
     return user
 
@@ -114,7 +118,7 @@ BRIEF = (
 
 STATUSES = [
     STATUS_PENDING, STATUS_APPROVED, STATUS_DOWNLOADING, STATUS_AVAILABLE, STATUS_DECLINED, STATUS_FAILED,
-    STATUS_REMOVED,
+    STATUS_REMOVED, STATUS_FREED,
 ]  # fmt: skip
 WHEN = {"format": "date-time"}
 
@@ -139,13 +143,13 @@ class PingOut(BaseModel):
     user: str | None = Field(
         description=(
             "The named person's user name as Requestarr spells it. Null when no one was named "
-            "or no profile has that name."
+            "or no user has that name."
         ),
         examples=["Kid"],
     )
     user_ref: str | None = Field(
         description=(
-            "Stays the same for that profile and changes if it's removed and made again under the "
+            "Stays the same for that user and changes if they are deleted and made again under the "
             "same name. Keep it to tell that the person an app linked is still the same one."
         ),
         examples=["5f2c0e9a1b7d4c3e"],
@@ -212,7 +216,7 @@ def _brief(req: MediaRequest) -> dict:
 BAD_KEY = {401: {"model": Problem, "description": "The app key is missing or wrong."}}
 PERSON = {
     403: {"model": Problem, "description": "That person hasn't signed in to Requestarr yet."},
-    404: {"model": Problem, "description": "No Requestarr profile has that user name."},
+    404: {"model": Problem, "description": "No Requestarr user has that user name."},
 }
 
 
@@ -223,7 +227,7 @@ PERSON = {
     summary="Check the key and a person",
     description=(
         "Answers 200 when the app key is right. To check a person as well, name them in "
-        "`X-Requestarr-User`: `user` and `user_ref` come back null when no profile has that name."
+        "`X-Requestarr-User`: `user` and `user_ref` come back null when no user has that name."
     ),
     responses=BAD_KEY,
 )
@@ -407,7 +411,7 @@ def mine(
         403: PERSON[403],
         404: {
             "model": Problem,
-            "description": "No profile has that user name, or no such request of theirs.",
+            "description": "No user has that user name, or no such request of theirs.",
         },
         409: {"model": Problem, "description": "It no longer waits: an admin approved or declined it."},
         422: {"model": Unfit, "description": "`X-Requestarr-User` is missing, or the number doesn't fit."},
@@ -420,10 +424,10 @@ def take_back(
 ) -> None:
     req = db.get(MediaRequest, request_id)
     if req is None or req.user_id != user.id or req.kind != KIND_GAME:
-        raise HTTPException(status_code=404, detail="No such request.")
+        raise HTTPException(status_code=404, detail=tr("No such request."))
     if req.status != STATUS_PENDING:
         raise HTTPException(
-            status_code=409, detail="Only requests still waiting for approval can be taken back."
+            status_code=409, detail=tr("Only requests still waiting for approval can be taken back.")
         )
     db.delete(req)
     db.commit()

@@ -580,7 +580,7 @@ def test_problem_types_have_to_fit(app, ready, fakes):
     assert report(kid, {"type": "wrong", "request_id": req["id"]})["type_label"] == "Wrong movie"
     types = {t["type"]: t for t in kid.get("/api/problems/types").json()}
     assert types["episodes"]["kinds"] == ["tv"]
-    assert types["other"]["kinds"] == ["book", "comic", "game", "movie", "tv"]
+    assert types["other"]["kinds"] == ["book", "comic", "game", "manga", "movie", "music", "tv"]
     assert types["other"]["note_needed"] and not types["wrong"]["note_needed"]
     # Each kind gets its own words; older apps read "label".
     assert types["play"]["labels"] == {
@@ -589,6 +589,8 @@ def test_problem_types_have_to_fit(app, ready, fakes):
         "book": "Won't open",
         "comic": "Won't open",
         "game": "Won't start",
+        "music": "Won't play, or stops partway",
+        "manga": "Won't open",
     }
     assert types["play"]["label"] == "Won't play or open"
     assert [t for t, x in types.items() if "movie" in x["kinds"]] == [
@@ -747,6 +749,7 @@ def test_an_older_database_keeps_the_words_whole(app, ready, fakes):
     Problem.__table__.drop(engine)
     with engine.begin() as conn:
         conn.execute(text(old))
+        conn.exec_driver_sql("PRAGMA user_version = 0")
     init_db()
     fakes.arr.have_movie(603)
     words = "The whole movie is a second out of sync, all the way to the end"
@@ -822,6 +825,7 @@ def test_replacing_a_bad_movie_with_a_copy_the_admin_picks(app, ready, fakes, he
         "protocol": "torrent",
         "age_days": 12,
         "full_season": False,
+        "discography": False,
         "rejected": False,
         "rejections": [],
     }

@@ -1,12 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, RouterProvider, createMemoryRouter } from 'react-router';
 import App from './App.jsx';
 import { checkedWhen, lookingLines } from './looking.js';
 import { emptyBefore, whenWords } from './recent.js';
 import { inSeries, missing, placeLine, standLine, tooMany, unitsOf } from './series.js';
 import { unlistedLines, webLink } from './unlisted.js';
+import { sessionCache } from './liveSearch.js';
+import Toasts from './components/Toasts.jsx';
+import { useToast } from './toasts.js';
+import { Crashed } from './components/PageStates.jsx';
+
+// Search keeps answers for the session; every test starts without them.
+beforeEach(() => sessionCache.clear());
+
+// Search now for what's in the box: Enter, without waiting for typing to pause.
+async function searchNow(user) {
+  await user.click(screen.getByLabelText('Search'));
+  await user.keyboard('{Enter}');
+}
 
 const PROVIDERS = [
   {
@@ -34,6 +47,12 @@ const ALERT_SETTINGS = {
   smtp_username: null, smtp_from: null, smtp_from_name: null, smtp_password_set: false, email_ready: false,
   providers: PROVIDERS,
 };
+
+// A title page's "…" menu (design rule C2.5): open it, pick an item.
+async function fromMenu(user, title, name) {
+  await user.click(await screen.findByRole('button', { name: `More for ${title}` }));
+  await user.click(screen.getByRole('menuitem', { name }));
+}
 
 function reply(status, body) {
   return Promise.resolve({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(body) });
@@ -63,7 +82,23 @@ const renderAt = (path) =>
   );
 
 const kid = { id: 2, username: 'kid', display_name: null, is_admin: false, must_change_password: false };
-const boss = { id: 1, username: 'Boss', display_name: null, is_admin: true, must_change_password: false };
+const boss = { id: 1, username: 'Boss', display_name: null, is_admin: true, can_manage: true, must_change_password: false };
+// GET /api/roles: the two starting roles and one more.
+const NO_LIMITS = { movie: null, tv: null, book: null, game: null, comic: null };
+const ALL_KINDS = ['movie', 'tv', 'book', 'game', 'comic'];
+const roleOf = (extra) => ({
+  starter: false, key: null, kinds: ALL_KINDS, auto_kinds: [], limits: NO_LIMITS, approve: false, see_others: false,
+  report: true, better: true, free: true, along: true, problems: false, users: false, settings: false, profiles: 0,
+  ...extra,
+});
+const ROLES_REPLY = {
+  roles: [
+    roleOf({ id: 1, key: 'manager', name: 'Request manager', starter: true, approve: true, see_others: true }),
+    roleOf({ id: 2, key: 'user', name: 'User', starter: true, profiles: 1 }),
+    roleOf({ id: 3, name: 'Kids', kinds: ['movie'], report: false }),
+  ],
+  kinds: ['movie', 'tv', 'book'],
+};
 const status = (user) => ({ setup_needed: false, user });
 // My requests' first page, unfiltered, as the server sends it.
 const MINE = 'GET /api/requests/mine?show=all&sort=new';
@@ -84,13 +119,14 @@ function later(body) {
 describe('Search', () => {
   it('shows at once that it is searching, and says so when it takes long', async () => {
     const slow = later([matrix]);
-    mockFetch({ 'GET /api/auth/status': status(kid), 'GET /api/search?kind=movie&q=matrix': slow.answer });
+    mockFetch({ 'GET /api/auth/status': status(kid), 'GET /api/search?kind=movie&q=matrix&keep=false': slow.answer });
     renderAt('/search');
-    const box = await screen.findByLabelText('Search');
-    fireEvent.change(box, { target: { value: 'matrix' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Movies' }));
+    const box = screen.getByLabelText('Search');
     vi.useFakeTimers();
     try {
-      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+      // As soon as there are words, before typing has paused.
+      fireEvent.change(box, { target: { value: 'matrix' } });
       // The button, the grey cards and the words a screen reader hears.
       const button = screen.getByRole('button', { name: 'Searching…' });
       expect(button).toHaveAttribute('aria-disabled', 'true');
@@ -116,48 +152,49 @@ describe('Search', () => {
     expect(screen.getByRole('button', { name: 'Search' })).toBeEnabled();
   });
 
-  it('clears the old answer on every search, and names the search', async () => {
-    const answers = [later([]), later([]), later([])];
+  it('clears the old answer as the words change, names the search, and keeps answers', async () => {
+    const answers = [later([]), later([])];
     let n = 0;
     const next = () => answers[n++].answer();
-    mockFetch({
+    const fetchMock = mockFetch({
       'GET /api/auth/status': status(kid),
       'GET /api/search?kind=movie&q=The%20Clockwork%20Orchard': next,
       'GET /api/search?kind=movie&q=Harbor%20of%20Glass': next,
     });
     renderAt('/search');
     const user = userEvent.setup();
-    const box = await screen.findByLabelText('Search');
+    await user.click(await screen.findByRole('button', { name: 'Movies' }));
+    const box = screen.getByLabelText('Search');
     await user.type(box, 'The Clockwork Orchard{Enter}');
     expect(screen.getByText('Searching for “The Clockwork Orchard”…')).toBeInTheDocument();
     await answers[0].give();
     expect(await screen.findByText('Nothing found for “The Clockwork Orchard”')).toBeInTheDocument();
-    // Other words: the old answer is gone before Search is even pressed.
+    // Other words: the old answer is gone as soon as they're typed.
     await user.clear(box);
     await user.type(box, 'Harbor of Glass');
     expect(screen.queryByText(/Nothing found/)).toBeNull();
-    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await searchNow(user);
     expect(screen.queryByText(/Nothing found/)).toBeNull();
     expect(screen.getByText('Searching for “Harbor of Glass”…')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Searching…' })).toBeInTheDocument();
     expect(screen.getByTestId('searching')).toBeInTheDocument();
     await answers[1].give();
     expect(await screen.findByText('Nothing found for “Harbor of Glass”')).toBeInTheDocument();
-    // The same words again start over too.
-    await user.click(screen.getByRole('button', { name: 'Search' }));
-    expect(screen.queryByText(/Nothing found/)).toBeNull();
-    expect(screen.getByTestId('searching')).toBeInTheDocument();
-    await answers[2].give();
-    expect(await screen.findByText('Nothing found for “Harbor of Glass”')).toBeInTheDocument();
+    // The same words again: the answer is kept, the server isn't asked twice.
+    await searchNow(user);
+    expect(screen.getByText('Nothing found for “Harbor of Glass”')).toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter(([u]) => u.startsWith('/api/search?kind=movie&q=Harbor'))).toHaveLength(1);
   });
 
   it('shows that it searched even when the answer is instant', async () => {
-    mockFetch({ 'GET /api/auth/status': status(kid), 'GET /api/search?kind=movie&q=matrix': [matrix] });
+    mockFetch({ 'GET /api/auth/status': status(kid), 'GET /api/search?kind=movie&q=matrix&keep=false': [matrix] });
     renderAt('/search');
-    fireEvent.change(await screen.findByLabelText('Search'), { target: { value: 'matrix' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Movies' }));
     vi.useFakeTimers();
     try {
-      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+      fireEvent.change(screen.getByLabelText('Search'), { target: { value: 'matrix' } });
+      // Typing pauses; the search starts and is answered at once.
+      await act(() => vi.advanceTimersByTimeAsync(300));
       await act(() => vi.advanceTimersByTimeAsync(350));
       expect(screen.getByTestId('searching')).toBeInTheDocument();
       await act(() => vi.advanceTimersByTimeAsync(100));
@@ -178,7 +215,8 @@ describe('Search', () => {
     });
     renderAt('/search');
     const user = userEvent.setup();
-    const box = await screen.findByLabelText('Search');
+    await user.click(await screen.findByRole('button', { name: 'Movies' }));
+    const box = screen.getByLabelText('Search');
     await user.type(box, 'mat{Enter}');
     // Other words can be searched for without waiting.
     await user.type(box, 'rix{Enter}');
@@ -188,17 +226,7 @@ describe('Search', () => {
     expect(screen.getByTestId('searching')).toBeInTheDocument();
     await second.give();
     expect(await screen.findByText('The Matrix')).toBeInTheDocument();
-
-    // Picking another kind drops a running search too.
-    cleanup();
-    const movies = later([matrix]);
-    mockFetch({ 'GET /api/auth/status': status(kid), 'GET /api/search?kind=movie&q=matrix': movies.answer });
-    renderAt('/search');
-    await user.type(await screen.findByLabelText('Search'), 'matrix{Enter}');
-    await user.click(screen.getByRole('button', { name: 'TV' }));
-    expect(screen.queryByTestId('searching')).toBeNull();
-    await movies.give();
-    expect(screen.queryByText('The Matrix')).toBeNull();
+    expect(screen.queryByText('Old answer')).toBeNull();
   });
 
   it('finds movies and requests one', async () => {
@@ -211,8 +239,9 @@ describe('Search', () => {
     });
     renderAt('/search');
     const user = userEvent.setup();
-    await user.type(await screen.findByLabelText('Search'), 'matrix');
-    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await user.click(await screen.findByRole('button', { name: 'Movies' }));
+    await user.type(screen.getByLabelText('Search'), 'matrix');
+    await searchNow(user);
     expect(await screen.findByText('The Matrix')).toBeInTheDocument();
     expect(screen.getByText('On the server')).toBeInTheDocument();
     // Only the movie that isn't there gets a Request button.
@@ -256,8 +285,8 @@ describe('Search', () => {
       await slow.give();
       expect(await screen.findByText('Nothing found for “mario”')).toBeInTheDocument();
       expect(screen.getByLabelText('Platform')).toHaveValue('n64');
-      // Read again after the search, so it knows about this one too.
-      expect(fetchMock.mock.calls.filter(([u]) => u === '/api/searches').length).toBeGreaterThan(2);
+      // One kind: the server keeps it in recent searches itself.
+      expect(fetchMock.mock.calls.some(([u]) => u === '/api/search?kind=game&q=mario&platform=n64')).toBe(true);
     });
 
     it('removes one, or all of them', async () => {
@@ -279,17 +308,19 @@ describe('Search', () => {
       const slow = later([]);
       mockFetch({
         'GET /api/auth/status': status(kid), 'GET /api/searches': rows,
-        'GET /api/search?kind=book&q=Hyperion': slow.answer, 'GET /api/search?kind=movie&q=Hyperion': [matrix],
+        'GET /api/search?kind=book&q=Hyperion&keep=false': slow.answer, 'GET /api/search?kind=movie&q=Hyperion': [matrix],
       });
       renderAt('/search');
       const user = userEvent.setup();
       await screen.findByText('hyperion');
+      await user.click(screen.getByRole('button', { name: 'Movies' }));
       await user.type(screen.getByLabelText('Search'), 'Hyperion');
-      await user.click(screen.getByRole('button', { name: 'Search' })); // movies: never looked for
+      await searchNow(user); // movies: never looked for
       expect(await screen.findByText('The Matrix')).toBeInTheDocument();
       expect(screen.queryByText(/You searched for this/)).toBeNull();
+      // Books only now: searched at once, without pressing Search.
+      await user.click(screen.getByRole('button', { name: 'Movies' }));
       await user.click(screen.getByRole('button', { name: 'Books' }));
-      await user.click(screen.getByRole('button', { name: 'Search' }));
       expect(screen.getByText('You searched for this 12 minutes ago and nothing was found.')).toBeInTheDocument();
       await slow.give();
       expect(await screen.findByText('Nothing found for “Hyperion”')).toBeInTheDocument();
@@ -338,7 +369,7 @@ describe('Search', () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'TV' }));
     await user.type(screen.getByLabelText('Search'), 'breaking');
-    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await searchNow(user);
     expect(await screen.findByLabelText('Season 1')).toBeDisabled();
     await user.click(screen.getByLabelText('Season 3'));
     await user.click(screen.getByRole('button', { name: 'Request season' }));
@@ -354,8 +385,9 @@ describe('Search', () => {
     });
     renderAt('/search');
     const user = userEvent.setup();
-    await user.type(await screen.findByLabelText('Search'), 'up');
-    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await user.click(await screen.findByRole('button', { name: 'Movies' }));
+    await user.type(screen.getByLabelText('Search'), 'up');
+    await searchNow(user);
     expect(await screen.findByRole('alert')).toHaveTextContent('connects Radarr');
   });
 
@@ -374,7 +406,7 @@ describe('Search', () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Books' }));
     await user.type(screen.getByLabelText('Search'), 'hyperion');
-    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await searchNow(user);
     expect(await screen.findByText(/^by Dan Simmons/)).toBeInTheDocument();
     // Both is picked to start with, and the bar shows both icons.
     expect(screen.getByRole('radio', { name: 'Both of Hyperion' })).toBeChecked();
@@ -407,7 +439,7 @@ describe('Search', () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Books' }));
     await user.type(screen.getByLabelText('Search'), 'hyperion');
-    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await searchNow(user);
     expect(await screen.findByText('1989 · Book 1 of Hyperion Cantos')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Dan Simmons' })).toHaveAttribute('href', '/author?name=Dan%20Simmons');
     await user.click(screen.getByRole('radio', { name: 'Ebook of Hyperion' }));
@@ -454,7 +486,7 @@ describe('Search', () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Books' }));
     await user.type(screen.getByLabelText('Search'), 'hyperion');
-    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await searchNow(user);
     expect(await screen.findByRole('radio', { name: 'Ebook of Hyperion' })).toBeDisabled();
     expect(screen.getByRole('radio', { name: 'Both of Hyperion' })).toBeDisabled();
     expect(screen.getByRole('radio', { name: 'Audiobook of Hyperion' })).toBeChecked();
@@ -481,7 +513,7 @@ describe('Search', () => {
     await user.click(await screen.findByRole('button', { name: 'Games' }));
     await user.selectOptions(await screen.findByLabelText('Platform'), 'n64');
     await user.type(screen.getByLabelText('Search'), 'mario');
-    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await searchNow(user);
     expect(await screen.findByText('Super Mario 64')).toBeInTheDocument();
     expect(screen.getByText('On the server')).toBeInTheDocument();
     expect(screen.getAllByRole('img', { name: 'Game' })).toHaveLength(2);
@@ -503,6 +535,8 @@ describe('Request wording', () => {
     expect(what({ kind: 'game', title: 'Super Mario 64', platform: 'n64', platform_name: 'Nintendo 64' }))
       .toBe('Super Mario 64 (Nintendo 64)');
     expect(what({ kind: 'movie', title: 'Up', year: 2009 })).toBe('Up (2009)');
+    expect(what({ kind: 'manga', title: 'Harbor Lights', note: 'Manga · 3 volumes' }))
+      .toBe('Harbor Lights (Manga · 3 volumes)');
   });
 });
 
@@ -542,7 +576,7 @@ describe('Requests', () => {
     await user.selectOptions(screen.getByLabelText('Sort'), 'title');
     await user.selectOptions(screen.getByLabelText('Kind'), 'book');
     expect(await screen.findByText('Nothing matches.')).toBeInTheDocument();
-    expect(JSON.parse(window.localStorage.getItem('requestarr.myRequests'))).toEqual({ show: 'ready', kind: 'book', sort: 'title' });
+    expect(JSON.parse(window.localStorage.getItem('requestarr.myRequests'))).toEqual({ show: 'ready', kind: 'book', sort: 'title', whose: 'mine' });
 
     // Kept on this browser: the page opens with the same choice.
     cleanup();
@@ -568,7 +602,7 @@ describe('Requests', () => {
     renderAt('/requests');
     const user = userEvent.setup();
     expect(await screen.findByText('The Matrix (1999)')).toBeInTheDocument();
-    expect(screen.getByText(/Waiting for approval/)).toBeInTheDocument();
+    expect(screen.getByText('Pending approval')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(await screen.findByText("You haven't requested anything yet.")).toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([u, i]) => u === '/api/requests/5' && i.method === 'DELETE')).toBe(true);
@@ -660,23 +694,219 @@ describe('Requests', () => {
 });
 
 describe('Settings sections', () => {
-  it('opens on Connections and moves between sections by tab or drop-down', async () => {
+  it('opens on the list of pages and moves between sections by tab or drop-down', async () => {
     mockFetch({
       'GET /api/auth/status': status(boss),
       'GET /api/settings/services': {},
       'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
       'GET /api/settings/alerts': ALERT_SETTINGS,
     });
     renderAt('/settings');
-    expect(await screen.findByLabelText('TMDB key')).toBeInTheDocument();
-    expect(screen.getByLabelText('Settings section')).toHaveValue('connections');
     const user = userEvent.setup();
+    const pages = await screen.findByRole('navigation', { name: 'Settings pages' });
+    await user.click(within(pages).getByRole('link', { name: /^Connections/ }));
+    expect(await screen.findByRole('button', { name: 'Set up TMDB' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Settings section')).toHaveValue('connections');
     await user.click(screen.getByRole('link', { name: 'Email' }));
-    expect(await screen.findByLabelText('Mail provider')).toBeInTheDocument();
-    expect(screen.queryByLabelText('TMDB key')).not.toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Set up email' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Set up TMDB' })).not.toBeInTheDocument();
     expect(screen.getByLabelText('Settings section')).toHaveValue('email');
     await user.selectOptions(screen.getByLabelText('Settings section'), 'connections');
-    expect(await screen.findByLabelText('TMDB key')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Set up TMDB' })).toBeInTheDocument();
+  });
+
+  it('turns the cast photo badges off with Save changes', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': {},
+      'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
+      'PUT /api/settings/photos': { badges: false },
+    });
+    renderAt('/settings/connections');
+    const box = await screen.findByRole('checkbox', { name: /Show a small badge on each photo/ });
+    const user = userEvent.setup();
+    // DESIGN-RULES B3.4: greyed "No changes" until something changes.
+    expect(screen.getByRole('button', { name: 'No changes' })).toBeDisabled();
+    expect(box).toBeChecked();
+    await user.click(box);
+    expect(box).not.toBeChecked();
+    expect(fetchMock.mock.calls.some(([u, i]) => u === '/api/settings/photos' && i?.method === 'PUT')).toBe(false);
+    // Discard puts it back; Save changes saves it.
+    await user.click(screen.getByRole('button', { name: 'Discard changes' }));
+    expect(box).toBeChecked();
+    await user.click(box);
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByRole('button', { name: 'No changes' })).toBeDisabled();
+    expect(bodyOf(fetchMock, 'PUT', '/api/settings/photos')).toEqual({ badges: false });
+    expect(box).not.toBeChecked();
+  });
+
+  // The website runs on a data router (main.jsx), which can hold a move back.
+  it('asks before leaving a Settings page with changes', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': {},
+      'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
+      'GET /api/settings/limits': { days: 7, defaults: NO_LIMITS, better_per_day: 3 },
+      'GET /api/settings/tracking': { minutes: 0, hooks: {}, last: {} },
+    });
+    const router = createMemoryRouter([{ path: '*', element: <App /> }], { initialEntries: ['/settings/connections'] });
+    render(<RouterProvider router={router} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('checkbox', { name: /Show a small badge on each photo/ }));
+    const tabs = screen.getByRole('navigation', { name: 'Settings sections' });
+    await user.click(within(tabs).getByRole('link', { name: 'Requests' }));
+    const sure = await screen.findByRole('alertdialog', { name: 'Leave without saving?' });
+    await user.click(within(sure).getByRole('button', { name: 'Cancel' }));
+    expect(router.state.location.pathname).toBe('/settings/connections');
+    expect(screen.getByRole('checkbox', { name: /Show a small badge on each photo/ })).not.toBeChecked();
+    await user.click(within(tabs).getByRole('link', { name: 'Requests' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Leave and discard' }));
+    expect(await screen.findByRole('form', { name: 'Request limits' })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/settings/requests');
+    expect(fetchMock.mock.calls.some(([, i]) => i?.method === 'PUT')).toBe(false);
+  });
+
+  it('asks before leaving with something typed in an open edit window', async () => {
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': {},
+      'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
+      'GET /api/settings/limits': { days: 7, defaults: NO_LIMITS, better_per_day: 3 },
+      'GET /api/settings/tracking': { minutes: 0, hooks: {}, last: {} },
+    });
+    const router = createMemoryRouter([{ path: '*', element: <App /> }], { initialEntries: ['/settings/connections'] });
+    render(<RouterProvider router={router} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Set up TMDB' }));
+    await user.type(screen.getByLabelText('TMDB key'), 'tmdb-key');
+    // The window's typing isn't the page's: the bar still has nothing to save.
+    expect(screen.getByRole('button', { name: 'No changes' })).toBeDisabled();
+    await act(async () => router.navigate('/settings/requests'));
+    const sure = await screen.findByRole('alertdialog', { name: 'Leave without saving?' });
+    await user.click(within(sure).getByRole('button', { name: 'Cancel' }));
+    expect(router.state.location.pathname).toBe('/settings/connections');
+    expect(screen.getByLabelText('TMDB key')).toHaveValue('tmdb-key');
+    // Cancel in the window, and leaving no longer asks.
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+    await act(async () => router.navigate('/settings/requests'));
+    expect(await screen.findByRole('form', { name: 'Request limits' })).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('a link clicked while the page saves goes once it has saved', async () => {
+    let finish;
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': {},
+      'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
+      'PUT /api/settings/photos': () => new Promise((done) => { finish = () => done(reply(200, { badges: false })); }),
+      'GET /api/settings/limits': { days: 7, defaults: NO_LIMITS, better_per_day: 3 },
+      'GET /api/settings/tracking': { minutes: 0, hooks: {}, last: {} },
+    });
+    const router = createMemoryRouter([{ path: '*', element: <App /> }], { initialEntries: ['/settings/connections'] });
+    render(<RouterProvider router={router} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('checkbox', { name: /Show a small badge on each photo/ }));
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await act(async () => router.navigate('/settings/requests'));
+    expect(router.state.location.pathname).toBe('/settings/connections');
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    await act(async () => finish());
+    expect(await screen.findByRole('form', { name: 'Request limits' })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/settings/requests');
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('saves the page with Ctrl S, and says which card could not save', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': {},
+      'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
+      'PUT /api/settings/photos': { badges: false },
+      'GET /api/settings/links': { arcadarr: '', bookend: '', arcadarr_default: null },
+      'PUT /api/settings/links': () => reply(422, { detail: 'That address must start with http:// or https://.' }),
+    });
+    renderAt('/settings/connections');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('checkbox', { name: /Show a small badge on each photo/ }));
+    const links = screen.getByRole('form', { name: 'Links' });
+    await user.type(within(links).getByRole('textbox', { name: 'Bookend' }), 'books');
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled();
+    await user.keyboard('{Control>}s{/Control}');
+    expect(await within(links).findByRole('alert')).toHaveTextContent('That address must start with http:// or https://.');
+    expect(bodyOf(fetchMock, 'PUT', '/api/settings/photos')).toEqual({ badges: false });
+    // The photos card saved; the links card is still changed.
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled();
+    expect(await screen.findByText("Some changes weren't saved. The card says why.")).toBeInTheDocument();
+    // Discard only puts back what wasn't saved: the photo badges stay off.
+    await user.click(screen.getByRole('button', { name: 'Discard changes' }));
+    expect(within(links).getByRole('textbox', { name: 'Bookend' })).toHaveValue('');
+    expect(screen.getByRole('checkbox', { name: /Show a small badge on each photo/ })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'No changes' })).toBeDisabled();
+  });
+
+  it('says so when Ctrl S has nothing to save', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': {},
+      'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
+    });
+    renderAt('/settings/connections');
+    await screen.findByRole('checkbox', { name: /Show a small badge on each photo/ });
+    await userEvent.setup().keyboard('{Control>}s{/Control}');
+    expect(await screen.findByText('No changes to save.')).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([, i]) => i?.method === 'PUT')).toBe(false);
+  });
+
+  it('saves an open edit window with Ctrl S, not the page under it', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': {},
+      'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
+      'PUT /api/settings/tmdb': { key_set: true },
+    });
+    renderAt('/settings/connections');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('checkbox', { name: /Show a small badge on each photo/ }));
+    await user.click(screen.getByRole('button', { name: 'Set up TMDB' }));
+    await user.type(screen.getByLabelText('TMDB key'), 'tttttttttttttttt');
+    await user.keyboard('{Control>}s{/Control}');
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'PUT', '/api/settings/tmdb')).toEqual({ key: 'tttttttttttttttt' }));
+    expect(fetchMock.mock.calls.some(([u, i]) => u === '/api/settings/photos' && i?.method === 'PUT')).toBe(false);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled();
+  });
+
+  it('signs out from a page with changes without asking', async () => {
+    let who = boss;
+    mockFetch({
+      'GET /api/auth/status': () => reply(200, who ? status(who) : { setup_needed: false, user: null }),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/settings/services': {},
+      'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
+      'POST /api/auth/logout': () => {
+        who = null;
+        return reply(200, {});
+      },
+    });
+    const router = createMemoryRouter([{ path: '*', element: <App /> }], { initialEntries: ['/settings/connections'] });
+    render(<RouterProvider router={router} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('checkbox', { name: /Show a small badge on each photo/ }));
+    await user.click(screen.getByRole('button', { name: /^Account menu/ }));
+    await user.click(screen.getByRole('menuitem', { name: 'Sign out' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
   it("shows the server's version at the bottom", async () => {
@@ -684,6 +914,7 @@ describe('Settings sections', () => {
       'GET /api/auth/status': status(boss),
       'GET /api/settings/services': {},
       'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
       'GET /api/system/status': { app: 'Requestarr', version: '0.9.0' },
     });
     renderAt('/settings');
@@ -780,6 +1011,7 @@ describe('Apps', () => {
       'GET /api/settings/services': { arcadarr: none },
       'GET /api/settings/limits': { days: 7, defaults: { movie: null, tv: null, book: null, game: null } },
       'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
       'GET /api/settings/alerts': ALERT_SETTINGS,
       'GET /api/settings/ombi': { url: null, api_key_set: false },
       'GET /api/settings/tracking': { minutes: 5, hooks: {}, last: {} },
@@ -791,17 +1023,47 @@ describe('Apps', () => {
         }),
       'DELETE /api/settings/apps/4': () => reply(204, null),
     });
-    vi.stubGlobal('confirm', vi.fn(() => true));
     renderAt('/settings/apps');
     const user = userEvent.setup();
     await user.type(await screen.findByLabelText('App name'), 'The Vault');
     await user.click(screen.getByRole('button', { name: 'Make a key' }));
     expect(await screen.findByText('rqa_abcd-made-up-for-the-test')).toBeInTheDocument();
     expect(screen.getByText(/It won't be shown again/)).toBeInTheDocument();
-    expect(bodyOf(fetchMock, 'POST', '/api/settings/apps')).toEqual({ name: 'The Vault' });
+    expect(bodyOf(fetchMock, 'POST', '/api/settings/apps')).toEqual({ name: 'The Vault', scope: 'app' });
+    // Cancel keeps it.
     await user.click(screen.getByRole('button', { name: 'Remove the key for The Vault' }));
+    await user.click(within(screen.getByRole('alertdialog', { name: 'Remove the key for The Vault?' })).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([, i]) => i?.method === 'DELETE')).toBe(false);
+    await user.click(screen.getByRole('button', { name: 'Remove the key for The Vault' }));
+    // The app's own window asks first (never the browser's pop-up), with Cancel focused.
+    const sure = screen.getByRole('alertdialog', { name: 'Remove the key for The Vault?' });
+    expect(within(sure).getByText('The Vault stops working with Requestarr until you give it a new key.')).toBeInTheDocument();
+    expect(within(sure).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    await user.click(within(sure).getByRole('button', { name: 'Remove key' }));
     await vi.waitFor(() => expect(screen.queryByText('rqa_abcd-made-up-for-the-test')).not.toBeInTheDocument());
     expect(screen.queryByRole('button', { name: 'Remove the key for The Vault' })).not.toBeInTheDocument();
+  });
+});
+
+describe('Asking first', () => {
+  // The question belongs to the page that asked: going Back answers no.
+  it('closes an open question and does nothing when you go Back', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/settings/apps': [{ id: 4, name: 'The Vault', scope: 'app', hint: 'rqa_abcd', made_at: '2026-12-01T10:00:00Z', used_at: null }],
+      'DELETE /api/settings/apps/4': () => reply(204, null),
+    });
+    const router = createMemoryRouter([{ path: '*', element: <App /> }], { initialEntries: ['/requests', '/settings/apps'], initialIndex: 1 });
+    render(<RouterProvider router={router} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Remove the key for The Vault' }));
+    expect(screen.getByRole('alertdialog', { name: 'Remove the key for The Vault?' })).toBeInTheDocument();
+    await act(() => router.navigate(-1));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(router.state.location.pathname).toBe('/requests');
+    expect(fetchMock.mock.calls.some(([, i]) => i?.method === 'DELETE')).toBe(false);
   });
 });
 
@@ -813,6 +1075,7 @@ describe('Connections', () => {
       'GET /api/settings/services': { radarr: { ...none, minimum_availability: 'released' }, sonarr: none },
       'GET /api/settings/limits': { days: 7, defaults: { movie: null, tv: null, book: null, game: null } },
       'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
       'GET /api/settings/alerts': ALERT_SETTINGS,
       'GET /api/settings/ombi': { url: null, api_key_set: false },
       'GET /api/settings/apps': [],
@@ -823,37 +1086,56 @@ describe('Connections', () => {
         quality_profiles: [{ id: 4, name: 'HD-1080p' }, { id: 7, name: 'Space saver' }],
       },
       'PUT /api/settings/services/radarr': {
-        url: 'http://192.168.1.10:7878', root_folder: '/movies', quality_profile_id: 7,
+        id: 1, url: 'http://192.168.1.10:7878', root_folder: '/movies', quality_profile_id: 7,
         quality_profile_name: 'Space saver', minimum_availability: 'released', api_key_set: true, ready: true,
       },
+      'GET /api/settings/reach': { servers: { 1: { state: 'ok', since: null, why: null } } },
     });
     renderAt('/settings/connections');
     const user = userEvent.setup();
-    await user.type(await screen.findByLabelText('Radarr address'), 'http://192.168.1.10:7878');
-    await user.type(screen.getByLabelText('Radarr API key'), 'pasted-key');
-    await user.click(screen.getAllByRole('button', { name: 'Test and load folders' })[0]);
-    expect(await screen.findByText('Connected to Radarr 5.0.0.')).toBeInTheDocument();
-    await user.selectOptions(screen.getByLabelText('Radarr quality profile'), '7');
-    await user.click(screen.getAllByRole('button', { name: 'Save' })[0]);
+    // Not set up: grey, with Set up, which opens its edit window.
+    expect(await screen.findAllByText('Not set up yet.')).not.toHaveLength(0);
+    await user.click(screen.getByRole('button', { name: 'Set up Radarr' }));
+    const setUp = screen.getByRole('dialog', { name: 'Set up Radarr' });
+    expect(within(setUp).getByLabelText('Radarr address')).toHaveFocus();
+    expect(within(setUp).getByText('Press Test to load its folders and quality profiles.')).toBeInTheDocument();
+    expect(within(setUp).getByRole('button', { name: 'Save' })).toBeDisabled();
+    await user.type(within(setUp).getByLabelText('Radarr address'), 'http://192.168.1.10:7878');
+    await user.type(within(setUp).getByLabelText('Radarr API key'), 'pasted-key');
+    // Test checks what's typed, before anything is saved.
+    await user.click(within(setUp).getByRole('button', { name: 'Test' }));
+    expect(await within(setUp).findByText('Connected to Radarr 5.0.0.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/settings/services/radarr/test')).toEqual({ url: 'http://192.168.1.10:7878', api_key: 'pasted-key' });
+    expect(fetchMock.mock.calls.some(([, i]) => i?.method === 'PUT')).toBe(false);
+    await user.selectOptions(within(setUp).getByLabelText('Radarr quality profile'), '7');
+    await user.click(within(setUp).getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('Saved.')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(bodyOf(fetchMock, 'PUT', '/api/settings/services/radarr')).toEqual({
       url: 'http://192.168.1.10:7878', api_key: 'pasted-key', root_folder: '/movies',
-      quality_profile_id: 7, minimum_availability: 'released',
+      quality_profile_id: 7, minimum_availability: 'released', tags: [], tag_requester: false,
+      anime_root_folder: null, anime_quality_profile_id: null, anime_tags: [],
     });
-    expect(screen.getByText('Connected')).toBeInTheDocument();
+    // Connected only once it has answered (asked again after the save).
+    expect(await screen.findByText('Connected')).toBeInTheDocument();
     // Saved, it shows read-only until Edit: no fields to change by accident.
     expect(screen.queryByLabelText('Radarr API key')).not.toBeInTheDocument();
     expect(screen.getByText('Space saver')).toBeInTheDocument();
     expect(screen.getByText('Once released')).toBeInTheDocument();
     expect(screen.getByText('Saved (hidden)')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Edit Radarr' }));
-    expect(screen.getByLabelText('Radarr API key')).toHaveValue('');
-    expect(screen.getByLabelText('Radarr address')).toHaveValue('http://192.168.1.10:7878');
-    expect(screen.getByLabelText('Radarr address')).toHaveFocus();
-    await user.clear(screen.getByLabelText('Radarr address'));
-    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    const editing = screen.getByRole('dialog', { name: 'Edit Radarr' });
+    expect(within(editing).getByLabelText('Radarr API key')).toHaveValue('');
+    expect(within(editing).getByLabelText('Radarr address')).toHaveValue('http://192.168.1.10:7878');
+    expect(within(editing).getByLabelText('Radarr address')).toHaveFocus();
+    // Saved settings show at once, no Test needed to see them.
+    expect(within(editing).getByLabelText('Radarr quality profile')).toHaveDisplayValue('Space saver');
+    await user.clear(within(editing).getByLabelText('Radarr address'));
+    await user.click(within(editing).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByText('http://192.168.1.10:7878')).toBeInTheDocument();
-    expect(screen.queryByLabelText('Radarr address')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Edit Radarr' }));
+    expect(screen.getByLabelText('Radarr address')).toHaveValue('http://192.168.1.10:7878');
   });
 
   it('names the saved profile even when it was saved before names were kept', async () => {
@@ -907,17 +1189,20 @@ describe('Connections', () => {
       const grid = edit.closest('.grid');
       const room = () => ['--card-head', '--card-body'].map((v) => grid.style.getPropertyValue(v));
       const longest = Math.max(...[...grid.querySelectorAll('[data-card-head]')].map((el) => el.textContent.length));
-      // Sonarr has the longest list: six lines.
-      await waitFor(() => expect(room()).toEqual([`${longest}px`, '120px']));
-      // The open form makes the page longer, so a scroll bar takes some width.
+      // Sonarr has the longest list: seven lines.
+      await waitFor(() => expect(room()).toEqual([`${longest}px`, '140px']));
+      // An edit window opens over the page: the cards keep their room.
       width.mockReturnValue(1185);
       await user.click(edit);
       expect(screen.getByLabelText('Sonarr address')).toBeInTheDocument();
-      expect(room()).toEqual([`${longest}px`, '120px']);
-      // A smaller window is measured afresh; Bindarr has the longest list now.
+      expect(room()).toEqual([`${longest}px`, '140px']);
+      await user.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(room()).toEqual([`${longest}px`, '140px']);
+      // A smaller window is measured afresh, and Sonarr's list is still the longest.
       width.mockReturnValue(900);
+      grid.style.setProperty('--card-body', '1px');
       await user.click(screen.getByRole('button', { name: 'Edit TMDB' }));
-      await waitFor(() => expect(room()[1]).toBe('40px'));
+      await waitFor(() => expect(room()[1]).toBe('140px'));
     } finally {
       measured.mockRestore();
       width.mockRestore();
@@ -965,7 +1250,7 @@ describe("A book that isn't listed", () => {
     await user.click(await screen.findByRole('button', { name: 'Books' }));
     expect(screen.queryByRole('button', { name: "Can't find it? Ask for it" })).not.toBeInTheDocument();
     await user.type(screen.getByLabelText('Search'), 'lost pilgrim');
-    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await searchNow(user);
     expect(await screen.findByText('Nothing found for “lost pilgrim”')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: "Can't find it? Ask for it" }));
     const form = within(screen.getByRole('form', { name: 'Ask for a book' }));
@@ -988,18 +1273,19 @@ describe("A book that isn't listed", () => {
   it('can be asked for at the end of the results, and says why not', async () => {
     mockFetch({
       'GET /api/auth/status': status(kid),
-      'GET /api/search?kind=book&q=hyperion': [book],
+      'GET /api/search?kind=book&q=hyperion&keep=false': [book],
       'GET /api/search?kind=movie&q=hyperion': [matrix],
       'POST /api/requests/unlisted': () => reply(409, { detail: "You already asked for that book. It's on your My requests." }),
     });
     renderAt('/search');
     const user = userEvent.setup();
-    await user.type(await screen.findByLabelText('Search'), 'hyperion');
-    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await user.click(await screen.findByRole('button', { name: 'Movies' }));
+    await user.type(screen.getByLabelText('Search'), 'hyperion');
+    await searchNow(user);
     expect(await screen.findByText('The Matrix')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: "Can't find it? Ask for it" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Movies' }));
     await user.click(screen.getByRole('button', { name: 'Books' }));
-    await user.click(screen.getByRole('button', { name: 'Search' }));
     await user.click(await screen.findByRole('button', { name: "Can't find it? Ask for it" }));
     await user.type(screen.getByLabelText('Author'), 'Dan Simmons');
     await user.click(screen.getByRole('button', { name: 'Ask for it' }));
@@ -1112,13 +1398,13 @@ describe('Books still being looked for', () => {
     renderAt('/requests');
     const row = (name) => screen.getByText(name).closest('li');
     expect(await screen.findByText(
-      'Still looking. Last checked today at 9:15 am. No copy has turned up yet, and it keeps checking by itself.',
+      'Still looking. Last checked today at 9:15 AM. No copy has turned up yet, and it keeps checking by itself.',
     )).toBeInTheDocument();
     const both = within(row('Persuasion by Jane Austen (ebook and audiobook)'));
-    expect(both.getByText(/^Ebook: still looking\. Last checked today at 9:05 pm\./)).toBeInTheDocument();
+    expect(both.getByText(/^Ebook: still looking\. Last checked today at 9:05 PM\./)).toBeInTheDocument();
     expect(both.getByText('Audiobook: waiting for its first check. After that it keeps checking by itself.')).toBeInTheDocument();
     expect(row('Lady Susan by Jane Austen (ebook)')).not.toHaveTextContent(/looking|check/);
-    expect(row('Lady Susan by Jane Austen (ebook)')).toHaveTextContent('Approved, being found');
+    expect(row('Lady Susan by Jane Austen (ebook)')).toHaveTextContent('Approved');
   });
 
   it('says so on the admin list too', async () => {
@@ -1132,17 +1418,17 @@ describe('Books still being looked for', () => {
       ],
     });
     renderAt('/approvals');
-    expect(await screen.findByText(/^Still looking\. Last checked today at 9:15 am\./)).toBeInTheDocument();
+    expect(await screen.findByText(/^Still looking\. Last checked today at 9:15 AM\./)).toBeInTheDocument();
   });
 
   it('puts the time in words', () => {
     const now = new Date(2026, 11, 16, 8, 0);
-    expect(checkedWhen(new Date(2026, 11, 16, 0, 5).toISOString(), now)).toBe('today at 12:05 am');
-    expect(checkedWhen(new Date(2026, 11, 15, 12, 30).toISOString(), now)).toBe('yesterday at 12:30 pm');
-    expect(checkedWhen(new Date(2026, 11, 3, 9, 15).toISOString(), now)).toBe('Dec 3 at 9:15 am');
+    expect(checkedWhen(new Date(2026, 11, 16, 0, 5).toISOString(), now)).toBe('today at 12:05 AM');
+    expect(checkedWhen(new Date(2026, 11, 15, 12, 30).toISOString(), now)).toBe('yesterday at 12:30 PM');
+    expect(checkedWhen(new Date(2026, 11, 3, 9, 15).toISOString(), now)).toBe('Dec 3, 2026, 9:15 AM');
     // The last look found one that didn't work out: "no copy yet" would be wrong.
     const found = [{ format: 'ebook', last_searched_at: new Date(2026, 11, 16, 7, 0).toISOString(), misses: 0 }];
-    expect(lookingLines(found, false, now)).toEqual(['Still looking. Last checked today at 7:00 am. It keeps checking by itself.']);
+    expect(lookingLines(found, false, now)).toEqual(['Still looking. Last checked today at 7:00 AM. It keeps checking by itself.']);
     expect(lookingLines(undefined, true)).toEqual([]);
   });
 });
@@ -1150,7 +1436,7 @@ describe('Books still being looked for', () => {
 describe('Following requests and problems', () => {
   it('shows downloading and reports a problem with a ready request', async () => {
     const ready = { ...pendingReq, id: 7, status: 'available', available_at: '2026-12-10T20:00:00+00:00' };
-    const busy = { ...pendingReq, id: 8, title: 'Up', year: 2009, status: 'downloading' };
+    const busy = { ...pendingReq, id: 8, title: 'Up', year: 2009, status: 'downloading', badge: { stage: 'downloading', percent: 40, left: 600 } };
     const fetchMock = mockFetch({
       'GET /api/auth/status': status(kid),
       [MINE]: minePage([ready, busy]),
@@ -1192,8 +1478,9 @@ describe('Following requests and problems', () => {
     });
     renderAt('/search');
     const user = userEvent.setup();
-    await user.type(await screen.findByLabelText('Search'), 'matrix');
-    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await user.click(await screen.findByRole('button', { name: 'Movies' }));
+    await user.type(screen.getByLabelText('Search'), 'matrix');
+    await searchNow(user);
     const buttons = await screen.findAllByRole('button', { name: /^Report a problem with / });
     expect(buttons).toHaveLength(1);
     expect(screen.getAllByRole('img', { name: 'Movie' })).toHaveLength(2);
@@ -1262,7 +1549,9 @@ describe('Following requests and problems', () => {
     await user.type(screen.getByLabelText('Note about The Matrix'), 'Looking for an English copy');
     await user.click(screen.getByRole('button', { name: 'In progress' }));
     expect(await screen.findByText('In progress: Looking for an English copy')).toBeInTheDocument();
-    expect(screen.getByText(/Wrong language · At 1:12:30 · kid · .* · In progress/)).toBeInTheDocument();
+    // The line holds the time in a <time> (when it was sent, exact time on hover).
+    const line = screen.getByText((_, el) => /Wrong language · At 1:12:30 · kid · .+ · In progress$/.test(el?.textContent ?? '') && el.tagName === 'DIV');
+    expect(line.querySelector('time')).toHaveAttribute('title');
     expect(screen.getByLabelText('Note about The Matrix')).toHaveValue('');
     await user.click(screen.getByRole('button', { name: "Can't fix" }));
     expect(await screen.findByRole('alert')).toHaveTextContent("Say why it can't be fixed.");
@@ -1385,7 +1674,7 @@ describe('Following requests and problems', () => {
     });
     renderAt('/title/tv/1396');
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: 'Report a problem' }));
+    await fromMenu(user, 'Breaking Bad', 'Report a problem');
     await user.click(await screen.findByLabelText('No sound, or sound out of sync'));
     await user.selectOptions(await screen.findByLabelText('Season'), '1');
     const episode = screen.getByLabelText('Episode');
@@ -1393,7 +1682,9 @@ describe('Following requests and problems', () => {
     await user.selectOptions(episode, '1');
     await user.type(screen.getByLabelText(/When does it happen/), '12:30');
     await user.click(screen.getByRole('button', { name: 'Send report' }));
-    expect(await screen.findByRole('status')).toHaveTextContent('Thanks. An admin will look at it.');
+    expect(await screen.findByText('Thanks. An admin will look at it.')).toBeInTheDocument();
+    // Focus goes back to the "…" button the form came from.
+    expect(screen.getByRole('button', { name: 'More for Breaking Bad' })).toHaveFocus();
     expect(bodyOf(fetchMock, 'POST', '/api/problems')).toEqual({
       kind: 'tv', tvdb_id: 81189, type: 'sound', note: null, at: '12:30', season: 1, episode: 1,
     });
@@ -1430,6 +1721,7 @@ describe('Following requests and problems', () => {
       'GET /api/settings/services': { bindarr: none },
       'GET /api/settings/limits': { days: 7, defaults: { movie: null, tv: null, book: null, game: null } },
       'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
       'GET /api/settings/alerts': ALERT_SETTINGS,
       'GET /api/settings/ombi': { url: null, api_key_set: false },
       'GET /api/settings/apps': [],
@@ -1445,6 +1737,71 @@ describe('Following requests and problems', () => {
     expect(screen.getByText(/Radarr: 2 checked at/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Check now' }));
     expect(await screen.findByRole('status')).toHaveTextContent('Checked 3 requests: 1 moved on, 1 ready.');
+  });
+});
+
+describe('Page titles', () => {
+  // DESIGN-RULES C2.2: every page has one visible h1 at 24 px, also when
+  // it couldn't be loaded or isn't allowed.
+  it.each([
+    ['/title/movie/603', 'GET /api/title/movie/603'],
+    ['/person/31', 'GET /api/person/31'],
+  ])('%s that fails to load says so in its title, and tries again', async (path, route) => {
+    let tries = 0;
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      [route]: () => {
+        tries += 1;
+        return reply(502, { detail: "Couldn't reach TMDB." });
+      },
+    });
+    renderAt(path);
+    const title = await screen.findByRole('heading', { level: 1, name: "Couldn't load this page" });
+    expect(title).toHaveClass('text-2xl');
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't reach TMDB.");
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(tries).toBe(2));
+  });
+
+  it('has one title when Settings is not allowed', async () => {
+    mockFetch({ 'GET /api/auth/status': status(kid) });
+    renderAt('/settings');
+    expect(await screen.findByRole('heading', { level: 1, name: /^Only admins/ })).toHaveClass('text-2xl');
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+  });
+
+  it('shows no loading shapes beside a list that failed to load', async () => {
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/users': () => reply(500, { detail: 'database is locked' }),
+      'GET /api/roles': ROLES_REPLY,
+    });
+    renderAt('/users');
+    expect(await screen.findByText('database is locked')).toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['/', 'Discover'],
+    ['/search', 'Search'],
+    ['/requests', 'My requests'],
+    ['/approvals', 'Approvals'],
+    ['/free-up', 'Free up space'],
+    ['/problems', 'Problems'],
+    ['/alerts', 'Alerts'],
+    ['/account', 'My account'],
+    ['/users', 'Users'],
+    ['/settings', 'Settings'],
+    ['/settings/connections', 'Settings'],
+    ['/system/status', 'System'],
+  ])('%s has one title, %s', async (path, name) => {
+    mockFetch({ 'GET /api/auth/status': status(boss) });
+    renderAt(path);
+    const title = await screen.findByRole('heading', { level: 1, name });
+    expect(title).toHaveClass('text-2xl');
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
   });
 });
 
@@ -1466,6 +1823,37 @@ describe('Discover', () => {
       { id: 'popular-tv', kind: 'tv', title: 'Popular TV', error: "Can't reach TMDB.", items: [] },
     ],
   };
+
+  it('has a title, and grey rows while the rows load', async () => {
+    let answer;
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/discover?kind=movie&row=trending': () => new Promise((done) => { answer = done; }),
+      'GET /api/discover?kind=movie&row=popular': () => reply(200, { ready: true, rows: [] }),
+    });
+    renderAt('/');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Discover' })).toBeInTheDocument();
+    // Popular answered (nothing in it); Trending is still on its way.
+    await waitFor(() => expect(screen.getAllByTestId('grey-row')).toHaveLength(1));
+    expect(screen.queryByText('Loading…', { selector: ':not(.sr-only)' })).not.toBeInTheDocument();
+    answer(new Response(JSON.stringify({ ready: true, rows: [rowsReply.rows[0]] }), { headers: { 'Content-Type': 'application/json' } }));
+    expect(await screen.findByRole('region', { name: 'Trending movies' })).toBeInTheDocument();
+    expect(screen.queryByTestId('grey-row')).not.toBeInTheDocument();
+  });
+
+  it("keeps a row's error when the other row loads, with no grey row left", async () => {
+    const popular = { ...rowsReply.rows[0], id: 'popular-movie', title: 'Popular movies' };
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/discover?kind=movie&row=trending': () => reply(502, { detail: "Couldn't reach TMDB." }),
+      'GET /api/discover?kind=movie&row=popular': () =>
+        new Promise((done) => setTimeout(() => done(reply(200, { ready: true, rows: [popular] })), 20)),
+    });
+    renderAt('/');
+    expect(await screen.findByRole('region', { name: popular.title })).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't reach TMDB.");
+    expect(screen.queryByTestId('grey-row')).not.toBeInTheDocument();
+  });
 
   it('requests a movie and picks seasons of a show from the rows', async () => {
     const only = (id) => ({ ready: true, rows: rowsReply.rows.filter((r) => r.id === id) });
@@ -1490,7 +1878,20 @@ describe('Discover', () => {
     expect(within(trending).getByText('Requested')).toBeInTheDocument();
     expect(within(trending).getAllByRole('button')).toHaveLength(1);
     expect(screen.queryByText(/Search for movies/)).not.toBeInTheDocument();
-    expect(screen.getByText(/uses the TMDB API but is not endorsed or certified by TMDB/)).toBeInTheDocument();
+    // TMDB's logo with an "i"; its notice opens from there and lives under About.
+    expect(screen.getByRole('img', { name: 'TMDB' })).toBeInTheDocument();
+    expect(screen.queryByText(/otherwise approved by TMDB/)).not.toBeInTheDocument();
+    const info = screen.getByRole('button', { name: 'Where this comes from' });
+    expect(info).toHaveAttribute('aria-expanded', 'false');
+    await user.click(info);
+    expect(info).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('Trending and Popular come from TMDB.')).toBeInTheDocument();
+    expect(
+      screen.getByText('This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'About and credits' })).toHaveAttribute('href', '/account#about');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByText(/otherwise approved by TMDB/)).not.toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'TMDB' })).toHaveAttribute('src', '/tmdb.svg');
     await user.click(within(trending).getByRole('button', { name: 'Request The Matrix Reloaded' }));
     expect(await screen.findByRole('status')).toHaveTextContent('The Matrix Reloaded is requested and waits for approval.');
@@ -1537,6 +1938,66 @@ describe('Discover', () => {
     expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({
       kind: 'book', provider: 'open_library', foreign_id: 'OL17930368W', formats: ['ebook'],
     });
+  });
+
+  it('shows popular albums from ListenBrainz and asks for one', async () => {
+    const album = (foreign_id, title, extra = {}) => ({
+      kind: 'music', scope: 'album', provider: 'musicbrainz', foreign_id, title, artist: 'Mira Holt',
+      year: null, poster: null, state: 'none', tracks_have: 0, tracks_total: 0, ...extra,
+    });
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/discover?kind=movie&row=trending': { ready: false, rows: [] },
+      'GET /api/discover?kind=movie&row=popular': { ready: false, rows: [] },
+      'GET /api/discover?kind=music&row=popular': {
+        ready: true,
+        rows: [{
+          id: 'popular-music', kind: 'music', title: 'Popular albums', error: null,
+          items: [
+            album('b2000000-0000-4000-8000-000000000005', 'Glass'),
+            album('b2000000-0000-4000-8000-000000000002', 'The Drowned Bell',
+              { artist: 'The Lantern Keepers', state: 'partial', tracks_have: 3, tracks_total: 12 }),
+          ],
+        }],
+      },
+      'POST /api/requests': () => reply(201, { id: 4, title: 'Glass', status: 'pending' }),
+    });
+    renderAt('/');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('tab', { name: 'Music' }));
+    const row = await screen.findByRole('region', { name: 'Popular albums' });
+    expect(within(row).getByText('Mira Holt')).toBeInTheDocument();
+    expect(within(row).getByText('The Lantern Keepers · 3 of 12 tracks')).toBeInTheDocument();
+    expect(within(row).getByRole('link', { name: 'Glass' })).toHaveAttribute('href', '/music/album/b2000000-0000-4000-8000-000000000005');
+    expect(screen.getByText('Popular albums come from ListenBrainz: the most played last week.')).toBeInTheDocument();
+    // Music asks for one row only: there's no Trending albums.
+    expect(fetchMock.mock.calls.some(([u]) => u === '/api/discover?kind=music&row=trending')).toBe(false);
+    await user.click(within(row).getByRole('button', { name: 'Request Glass' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Glass is requested and waits for approval.');
+    expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({ kind: 'music', foreign_id: 'b2000000-0000-4000-8000-000000000005' });
+  });
+
+  it('says when popular albums are off, or not in yet', async () => {
+    let music = { ready: true, off: true, rows: [] };
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/discover?kind=movie&row=trending': { ready: false, rows: [] },
+      'GET /api/discover?kind=movie&row=popular': { ready: false, rows: [] },
+      'GET /api/discover?kind=book&row=trending': { ready: false, rows: [] },
+      'GET /api/discover?kind=book&row=popular': { ready: false, rows: [] },
+      'GET /api/discover?kind=music&row=popular': () => reply(200, music),
+    });
+    renderAt('/');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('tab', { name: 'Music' }));
+    expect(await screen.findByText('Popular albums are turned off on this server.')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Popular albums' })).toBeNull();
+    music = { ready: true, rows: [] };
+    await user.click(screen.getByRole('tab', { name: 'Books' }));
+    await user.click(screen.getByRole('tab', { name: 'Music' }));
+    const none = await screen.findByText("No popular albums right now: ListenBrainz hasn't sent a list. You can still search for any album or artist.");
+    // One line, and the way to search.
+    expect(within(none.parentElement).getByRole('link', { name: 'Search' })).toHaveAttribute('href', '/search');
   });
 
   it('offers Notify me on a movie someone else asked for', async () => {
@@ -1594,20 +2055,39 @@ describe('Discover', () => {
       'GET /api/settings/limits': { days: 7, defaults: { movie: null, tv: null, book: null, game: null } },
       'GET /api/settings/tracking': { minutes: 5, hooks: {}, last: {} },
       'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
       'GET /api/settings/alerts': ALERT_SETTINGS,
       'GET /api/settings/ombi': { url: null, api_key_set: false },
       'GET /api/settings/apps': [],
+      'POST /api/settings/tmdb/test': { ok: true, detail: 'TMDB took the key.' },
       'PUT /api/settings/tmdb': { key_set: true },
+      'DELETE /api/settings/tmdb': { key_set: false },
     });
     renderAt('/settings/connections');
     const user = userEvent.setup();
-    await user.type(await screen.findByLabelText('TMDB key'), 'tmdb-key-0123456789');
-    await user.click(screen.getByRole('button', { name: 'Check and save' }));
+    await user.click(await screen.findByRole('button', { name: 'Set up TMDB' }));
+    const setUp = screen.getByRole('dialog', { name: 'Set up TMDB' });
+    expect(within(setUp).getByLabelText('TMDB key')).toHaveFocus();
+    await user.type(within(setUp).getByLabelText('TMDB key'), 'tttttttttttttttt');
+    // Test tries the typed key and keeps nothing.
+    await user.click(within(setUp).getByRole('button', { name: 'Test' }));
+    expect(await within(setUp).findByText('TMDB took the key.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/settings/tmdb/test')).toEqual({ key: 'tttttttttttttttt' });
+    expect(fetchMock.mock.calls.some(([, i]) => i?.method === 'PUT')).toBe(false);
+    await user.click(within(setUp).getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('Key saved')).toBeInTheDocument();
-    expect(bodyOf(fetchMock, 'PUT', '/api/settings/tmdb')).toEqual({ key: 'tmdb-key-0123456789' });
-    expect(screen.queryByLabelText('TMDB key')).not.toBeInTheDocument();
+    expect(screen.getByText('Saved. Discover now shows Trending and Popular.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'PUT', '/api/settings/tmdb')).toEqual({ key: 'tttttttttttttttt' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Edit TMDB' }));
-    expect(screen.getByLabelText('TMDB key')).toHaveValue('');
+    const editing = screen.getByRole('dialog', { name: 'Edit TMDB' });
+    expect(within(editing).getByLabelText('TMDB key')).toHaveValue('');
+    // Remove is red, far left in the window, and asks first.
+    await user.click(within(editing).getByRole('button', { name: 'Remove' }));
+    const sure = screen.getByRole('alertdialog', { name: 'Remove the TMDB key?' });
+    await user.click(within(sure).getByRole('button', { name: 'Remove' }));
+    expect(await screen.findByText('The TMDB key is removed.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Set up TMDB' })).toBeInTheDocument();
   });
 
   it('gives anime its own Sonarr folder and profile', async () => {
@@ -1618,6 +2098,7 @@ describe('Discover', () => {
       'GET /api/settings/limits': { days: 7, defaults: { movie: null, tv: null, book: null, game: null } },
       'GET /api/settings/tracking': { minutes: 5, hooks: {}, last: {} },
       'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
       'GET /api/settings/alerts': ALERT_SETTINGS,
       'GET /api/settings/ombi': { url: null, api_key_set: false },
       'GET /api/settings/apps': [],
@@ -1630,17 +2111,77 @@ describe('Discover', () => {
     });
     renderAt('/settings/connections');
     const user = userEvent.setup();
-    await user.type(await screen.findByLabelText('Sonarr address'), 'http://192.168.1.10:8989');
+    await user.click(await screen.findByRole('button', { name: 'Set up Sonarr' }));
+    await user.type(screen.getByLabelText('Sonarr address'), 'http://192.168.1.10:8989');
     await user.type(screen.getByLabelText('Sonarr API key'), 'pasted-key');
-    await user.click(screen.getByRole('button', { name: 'Test and load folders' }));
+    await user.click(screen.getByRole('button', { name: 'Test' }));
     await user.selectOptions(await screen.findByLabelText('Sonarr anime folder'), '/anime');
     await user.selectOptions(screen.getByLabelText('Sonarr anime quality profile'), '7');
-    await user.click(screen.getAllByRole('button', { name: 'Save' })[0]);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('Saved.')).toBeInTheDocument();
     expect(bodyOf(fetchMock, 'PUT', '/api/settings/services/sonarr')).toEqual({
       url: 'http://192.168.1.10:8989', api_key: 'pasted-key', root_folder: '/tv', quality_profile_id: 4,
-      anime_root_folder: '/anime', anime_quality_profile_id: 7,
+      anime_root_folder: '/anime', anime_quality_profile_id: 7, anime_tags: [], tags: [], tag_requester: false,
     });
+  });
+
+  it('gives anime its own Radarr folder, profile and tags', async () => {
+    const none = { url: null, root_folder: null, quality_profile_id: null, api_key_set: false, ready: false };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': { radarr: { ...none, anime_root_folder: null, anime_quality_profile_id: null, anime_tags: [] } },
+      'GET /api/settings/limits': { days: 7, defaults: { movie: null, tv: null, book: null, game: null } },
+      'GET /api/settings/tracking': { minutes: 5, hooks: {}, last: {} },
+      'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
+      'GET /api/settings/alerts': ALERT_SETTINGS,
+      'GET /api/settings/ombi': { url: null, api_key_set: false },
+      'GET /api/settings/apps': [],
+      'POST /api/settings/services/radarr/test': {
+        version: '5.0.0',
+        root_folders: [{ path: '/movies', free_space: 1 }, { path: '/anime-movies', free_space: 1 }],
+        quality_profiles: [{ id: 4, name: 'HD-1080p' }, { id: 7, name: 'Space saver' }],
+      },
+      'PUT /api/settings/services/radarr': {
+        url: 'http://192.168.1.10:7878', root_folder: '/movies', quality_profile_id: 4, quality_profile_name: 'HD-1080p',
+        anime_root_folder: '/anime-movies', anime_quality_profile_id: 7, anime_quality_profile_name: 'Space saver',
+        anime_tags: ['anime'], tags: [], api_key_set: true, ready: true,
+      },
+    });
+    renderAt('/settings/connections');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Set up Radarr' }));
+    await user.type(screen.getByLabelText('Radarr address'), 'http://192.168.1.10:7878');
+    await user.type(screen.getByLabelText('Radarr API key'), 'pasted-key');
+    await user.click(screen.getByRole('button', { name: 'Test' }));
+    const folder = await screen.findByLabelText('Radarr anime folder');
+    expect(within(folder).getByRole('option', { name: 'Same as other movies' })).toBeInTheDocument();
+    await user.selectOptions(folder, '/anime-movies');
+    await user.selectOptions(screen.getByLabelText('Radarr anime quality profile'), '7');
+    await user.type(screen.getByLabelText('Radarr anime tags'), 'Anime');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Saved.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'PUT', '/api/settings/services/radarr')).toMatchObject({
+      anime_root_folder: '/anime-movies', anime_quality_profile_id: 7, anime_tags: ['Anime'],
+    });
+    // Saved, the card says where anime goes.
+    expect(await screen.findByText('/anime-movies')).toBeInTheDocument();
+    expect(screen.getByText('Anime tags')).toBeInTheDocument();
+  });
+
+  it('shows Popular anime when the server sends it', async () => {
+    const row = (id, title, items) => ({ id, kind: id.split('-')[1], title, items, error: null });
+    const item = { kind: 'movie', tmdb_id: 604, title: 'A Ghost in the Shell', year: 1995, poster: null, overview: '', state: 'none', mine: false, joinable: false, badge: null, request_ids: [], play: null };
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/discover?kind=movie&row=trending': { ready: true, rows: [row('trending-movie', 'Trending movies', [])] },
+      'GET /api/discover?kind=movie&row=popular': { ready: true, rows: [] },
+      'GET /api/discover?kind=movie&row=anime': { ready: true, rows: [row('anime-movie', 'Popular anime movies', [item])] },
+    });
+    renderAt('/');
+    const anime = await screen.findByRole('region', { name: 'Popular anime movies' });
+    expect(within(anime).getAllByText('A Ghost in the Shell').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
 
@@ -1746,7 +2287,8 @@ describe('Alerts', () => {
     });
     renderAt('/account');
     const user = userEvent.setup();
-    expect(await screen.findByLabelText('2 new')).toBeInTheDocument();
+    // The unread count shows on the account menu's picture.
+    expect(await screen.findByRole('button', { name: 'Account menu, 2 new alerts' })).toBeInTheDocument();
     await user.type(await screen.findByLabelText('My email address'), 'kid@example.test');
     expect(screen.queryByLabelText('My request was approved')).not.toBeInTheDocument();
     await user.click(screen.getByLabelText('Email me my alerts'));
@@ -1756,13 +2298,44 @@ describe('Alerts', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByRole('status')).toHaveTextContent('Saved.');
     expect(bodyOf(fetchMock, 'PUT', '/api/account/alerts')).toEqual({
-      email: 'kid@example.test', email_alerts: true, email_events: ['request_ready'],
+      email: 'kid@example.test', email_alerts: true, email_events: ['request_ready'], push_events: [],
     });
     expect(screen.getByLabelText('My request was approved')).not.toBeChecked();
     await user.click(screen.getByRole('button', { name: 'Send me a test' }));
     expect(
-      await screen.findByText("Test sent. Alerts page: sent. Email: The mail account isn't set up yet (Settings, Email)."),
+      await screen.findByText(
+        "Test sent. Alerts page: sent. Email: The mail account isn't set up yet (Settings, Email). " +
+          'Phone: not turned on. Browser: not turned on.',
+      ),
     ).toBeInTheDocument();
+    // happy-dom can't show notifications, so it says so.
+    expect(screen.getByText(/This browser can't show Requestarr's alerts/)).toBeInTheDocument();
+  });
+
+  it('picks the alerts phones and browsers get', async () => {
+    const prefs = {
+      email: null, email_alerts: false, email_events: [], email_ready: false, push_devices: 1, browsers: 2,
+      push_events: ['request_ready'],
+      choices: [
+        { event: 'request_approved', label: 'My request was approved' },
+        { event: 'request_ready', label: 'My request is ready' },
+      ],
+    };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/account/alerts': prefs,
+      'PUT /api/account/alerts': { ...prefs, push_events: ['request_approved', 'request_ready'] },
+    });
+    renderAt('/account');
+    const user = userEvent.setup();
+    expect(await screen.findByText('1 phone and 2 browsers get your alerts.')).toBeInTheDocument();
+    const group = screen.getByRole('group', { name: 'On my phone and in browsers, tell me when' });
+    expect(within(group).getByLabelText('My request is ready')).toBeChecked();
+    await user.click(within(group).getByLabelText('My request was approved'));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved.');
+    expect(bodyOf(fetchMock, 'PUT', '/api/account/alerts').push_events).toEqual(['request_ready', 'request_approved']);
   });
 
   it('sets up email from a provider list and keeps the password hidden', async () => {
@@ -1773,6 +2346,7 @@ describe('Alerts', () => {
       'GET /api/settings/services': { bindarr: none },
       'GET /api/settings/limits': { days: 7, defaults: { movie: null, tv: null, book: null, game: null } },
       'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
       'GET /api/settings/tracking': { minutes: 5, hooks: {}, last: {} },
       'GET /api/settings/alerts': ALERT_SETTINGS,
       'GET /api/settings/ombi': { url: null, api_key_set: false },
@@ -1785,14 +2359,17 @@ describe('Alerts', () => {
     });
     renderAt('/settings/email');
     const user = userEvent.setup();
-    const pick = await screen.findByLabelText('Mail provider');
-    expect(screen.getByRole('button', { name: 'Save email' })).toBeDisabled();
+    await user.click(await screen.findByRole('button', { name: 'Set up email' }));
+    const setUp = screen.getByRole('dialog', { name: 'Set up email' });
+    const pick = within(setUp).getByLabelText('Mail provider');
+    expect(pick).toHaveFocus();
+    expect(within(setUp).getByRole('button', { name: 'Save' })).toBeDisabled();
 
     // Outlook.com can't be used, and says so.
     await user.selectOptions(pick, 'outlook');
     expect(screen.getByText(/Outlook.com can't send Requestarr's alerts/)).toBeInTheDocument();
     expect(screen.queryByLabelText('Send from this address')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Save email' })).toBeDisabled();
+    expect(within(setUp).getByRole('button', { name: 'Save' })).toBeDisabled();
     // "Other" asks for the server; a sending service asks for its login.
     await user.selectOptions(pick, 'other');
     expect(screen.getByLabelText('Mail server')).toBeInTheDocument();
@@ -1808,12 +2385,23 @@ describe('Alerts', () => {
     await user.type(screen.getByLabelText('Send from this address'), 'requests@example.com');
     await user.type(screen.getByLabelText('Name emails show'), 'Our Requests');
     await user.type(screen.getByLabelText('Mail password or key'), 'app-password');
-    await user.click(screen.getByRole('button', { name: 'Save email' }));
-    expect(await screen.findByText('Saved. Send a test email to check it.')).toBeInTheDocument();
-    expect(bodyOf(fetchMock, 'PUT', '/api/settings/alerts')).toEqual({
+    // Test sends a test email with what's typed, before Save; Enter in the
+    // test box does the same (never Save).
+    await user.type(within(setUp).getByLabelText('Test email address'), 'me@example.test{Enter}');
+    expect(await within(setUp).findByText('Test email sent. Check that inbox (and its spam folder).')).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([, i]) => i?.method === 'PUT')).toBe(false);
+    await user.click(within(setUp).getByRole('button', { name: 'Test' }));
+    await vi.waitFor(() => expect(fetchMock.mock.calls.filter(([u]) => u === '/api/settings/alerts/test')).toHaveLength(2));
+    const typed = {
       smtp_provider: 'gmail', public_url: '', smtp_host: '', smtp_port: null, smtp_security: 'starttls',
       smtp_username: '', smtp_from: 'requests@example.com', smtp_from_name: 'Our Requests', smtp_password: 'app-password',
-    });
+    };
+    expect(bodyOf(fetchMock, 'POST', '/api/settings/alerts/test')).toEqual({ to: 'me@example.test', settings: typed });
+    expect(fetchMock.mock.calls.some(([, i]) => i?.method === 'PUT')).toBe(false);
+    await user.click(within(setUp).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Saved. Send a test email to check it.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'PUT', '/api/settings/alerts')).toEqual(typed);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     // Saved, it reads back without the password, and changes only after Edit.
     expect(screen.queryByLabelText('Mail password or key')).not.toBeInTheDocument();
     expect(screen.getByText('Our Requests <requests@example.com>')).toBeInTheDocument();
@@ -1821,12 +2409,17 @@ describe('Alerts', () => {
     expect(screen.queryByText('app-password')).not.toBeInTheDocument();
     expect(screen.getByText('Saved (hidden)')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Edit Email' }));
-    expect(screen.getByLabelText('Mail provider')).toHaveFocus();
-    expect(screen.getByLabelText('Mail password or key')).toHaveValue('');
-    expect(screen.getByLabelText('Mail password or key')).toHaveAttribute('placeholder', 'Saved (paste a new one to change it)');
-    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    const editing = screen.getByRole('dialog', { name: 'Edit email' });
+    expect(within(editing).getByLabelText('Mail provider')).toHaveFocus();
+    expect(within(editing).getByLabelText('Mail password or key')).toHaveValue('');
+    expect(within(editing).getByLabelText('Mail password or key')).toHaveAttribute('placeholder', 'Saved (paste a new one to change it)');
+    expect(within(editing).getByRole('button', { name: 'Stop sending email' })).toBeInTheDocument();
+    await user.click(within(editing).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
-    await user.type(screen.getByLabelText('Test email address'), 'me@example.test');
+    // The card's own test uses what's saved, to the address typed before.
+    fetchMock.mockClear();
+    expect(screen.getByLabelText('Test email address')).toHaveValue('me@example.test');
     await user.click(screen.getByRole('button', { name: 'Send test email' }));
     expect(await screen.findByText('Test email sent. Check that inbox (and its spam folder).')).toBeInTheDocument();
     expect(bodyOf(fetchMock, 'POST', '/api/settings/alerts/test')).toEqual({ to: 'me@example.test' });
@@ -1844,15 +2437,17 @@ describe('Profiles copied from Ombi', () => {
       'GET /api/auth/status': status(boss),
       'GET /api/alerts/count': { unread: 0 },
       'GET /api/users': [{ ...boss, role: 'admin', is_active: true, has_password: true, auto_approve: false, limits }, copied],
+      'GET /api/roles': ROLES_REPLY,
       'POST /api/users/5/password': { ...copied, has_password: true },
     });
     renderAt('/users');
     const user = userEvent.setup();
     const onlyThese = await screen.findByLabelText('1 needs a first password: show only these');
     expect(screen.getByText(/· needs a first password/)).toBeInTheDocument();
-    expect(screen.getAllByRole('row')).toHaveLength(2);
+    const list = screen.getByRole('list', { name: 'Users' });
+    expect(within(list).getAllByRole('listitem')).toHaveLength(2);
     await user.click(onlyThese);
-    expect(screen.getAllByRole('row')).toHaveLength(1);
+    expect(within(list).getAllByRole('listitem')).toHaveLength(1);
     await user.click(screen.getByRole('button', { name: 'Set first password' }));
     await user.type(screen.getByLabelText('Temporary password for kiddo'), 'first password 1');
     await user.click(screen.getByRole('button', { name: 'Save' }));
@@ -1916,30 +2511,40 @@ describe('Import from Ombi', () => {
       'GET /api/settings/services': { bindarr: none },
       'GET /api/settings/limits': { days: 7, defaults: { movie: null, tv: null, book: null, game: null } },
       'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
       'GET /api/settings/tracking': { minutes: 5, hooks: {}, last: {} },
       'GET /api/settings/alerts': ALERT_SETTINGS,
       'GET /api/settings/ombi': { url: null, api_key_set: false },
       'GET /api/settings/apps': [],
+      'POST /api/settings/ombi/test': { users: 4 },
       'PUT /api/settings/ombi': { url: 'http://192.168.1.10:3579', api_key_set: true, users: 4 },
       'GET /api/settings/ombi/import': null,
       'POST /api/settings/ombi/import': (init) => {
         const dry = JSON.parse(init.body).dry_run;
         const lines = dry
-          ? ['Trial run: nothing was saved.', 'New profiles: 3 (kiddo, mom, olduser)', 'Requests: 3 movies, 2 shows']
-          : ['Copied from Ombi.', 'New profiles: 3 (kiddo, mom, olduser)', 'Requests: 3 movies, 2 shows'];
+          ? ['Trial run: nothing was saved.', 'New users: 3 (kiddo, mom, olduser)', 'Requests: 3 movies, 2 shows']
+          : ['Copied from Ombi.', 'New users: 3 (kiddo, mom, olduser)', 'Requests: 3 movies, 2 shows'];
         const result = { dry_run: dry, lines, new_profiles: 3, movies: 3, shows: 2 };
         return reply(202, { ...ombiJob(dry), state: 'done', step: 'Finishing', result });
       },
     });
     renderAt('/settings/ombi');
     const user = userEvent.setup();
-    await user.type(await screen.findByLabelText('Ombi address'), 'http://192.168.1.10:3579');
-    await user.type(screen.getByLabelText('Ombi API key'), 'ombi-key-123');
     expect(screen.queryByRole('button', { name: 'Trial run' })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Connect to Ombi' }));
+    await user.click(await screen.findByRole('button', { name: 'Set up Ombi' }));
+    const setUp = screen.getByRole('dialog', { name: 'Set up Ombi' });
+    await user.type(within(setUp).getByLabelText('Ombi address'), 'http://192.168.1.10:3579');
+    await user.type(within(setUp).getByLabelText('Ombi API key'), 'ombi-key-123');
+    // Test checks what's typed; nothing is kept.
+    await user.click(within(setUp).getByRole('button', { name: 'Test' }));
+    expect(await within(setUp).findByText('Ombi answers. It has 4 users.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/settings/ombi/test')).toEqual({ url: 'http://192.168.1.10:3579', api_key: 'ombi-key-123' });
+    expect(fetchMock.mock.calls.some(([, i]) => i?.method === 'PUT')).toBe(false);
+    await user.click(within(setUp).getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('Connected. Ombi has 4 users. Do a trial run next.')).toBeInTheDocument();
     expect(bodyOf(fetchMock, 'PUT', '/api/settings/ombi')).toEqual({ url: 'http://192.168.1.10:3579', api_key: 'ombi-key-123' });
     // Connected, the address and key read back and change only after Edit.
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Ombi API key')).not.toBeInTheDocument();
     expect(screen.getByText('Saved (hidden)')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Edit Import from Ombi' })).toBeInTheDocument();
@@ -1959,6 +2564,49 @@ describe('Import from Ombi', () => {
   });
 });
 
+describe('Import from Overseerr, Jellyseerr or Seerr', () => {
+  it('connects to Seerr and copies from it, with its own words and address', async () => {
+    const none = { url: null, api_key_set: false, ready: false };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/settings/services': { bindarr: none },
+      'GET /api/settings/limits': { days: 7, defaults: { movie: null, tv: null, book: null, game: null } },
+      'GET /api/settings/tmdb': { key_set: true },
+      'GET /api/settings/tracking': { minutes: 5, hooks: {}, last: {} },
+      'GET /api/settings/alerts': ALERT_SETTINGS,
+      'GET /api/settings/ombi': { url: null, api_key_set: false },
+      'GET /api/settings/seerr': { url: null, api_key_set: false },
+      'GET /api/settings/apps': [],
+      'PUT /api/settings/seerr': { url: 'http://192.168.1.10:5055', api_key_set: true, users: 1 },
+      'GET /api/settings/seerr/import': null,
+      'GET /api/settings/seerr/matches': { matches: {}, profiles: [] },
+      'POST /api/settings/seerr/import': (init) => {
+        const dry = JSON.parse(init.body).dry_run;
+        const lines = [dry ? 'Trial run: nothing was saved.' : 'Copied from Seerr.', 'Requests: 2 movies, 1 shows'];
+        const users = [{ ombi_id: 'seerr:1', ombi_name: 'plex1', admin: true, profile_id: null, profile_name: 'plex1', how: 'new' }];
+        return reply(202, { ...ombiJob(dry), state: 'done', step: 'Finishing', result: { dry_run: dry, lines, users } });
+      },
+    });
+    renderAt('/settings/seerr');
+    const user = userEvent.setup();
+    expect(await screen.findByRole('heading', { name: 'Import from Overseerr, Jellyseerr or Seerr' })).toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'Set up Seerr' }));
+    expect(screen.getByLabelText('Seerr address')).toHaveAttribute('placeholder', 'http://192.168.1.10:5055');
+    await user.type(screen.getByLabelText('Seerr address'), 'http://192.168.1.10:5055');
+    await user.type(screen.getByLabelText('Seerr API key'), 'seerr-key-123');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Connected. Seerr has 1 user. Do a trial run next.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'PUT', '/api/settings/seerr')).toEqual({ url: 'http://192.168.1.10:5055', api_key: 'seerr-key-123' });
+    await user.click(screen.getByRole('button', { name: 'Trial run' }));
+    expect(await screen.findByText('plex1 (Seerr admin)')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Copy now' }));
+    expect(await screen.findByText('Copied.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'set a first password' })).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([u]) => String(u).startsWith('/api/settings/ombi/import'))).toBe(false);
+  });
+});
+
 describe("Who's who after a trial run", () => {
   it('sends an Ombi user to a profile already here', async () => {
     const none = { url: null, api_key_set: false, ready: false };
@@ -1966,7 +2614,7 @@ describe("Who's who after a trial run", () => {
     let saved = {};
     const result = {
       dry_run: true,
-      lines: ['Trial run: nothing was saved.', 'New profiles: 2 (Morgan, kiddo)'],
+      lines: ['Trial run: nothing was saved.', 'New users: 2 (Morgan, kiddo)'],
       new_profiles: 2, movies: 3, shows: 0,
       users: [
         { ombi_id: 'u-m', ombi_name: 'Morgan', admin: true, profile_id: null, profile_name: 'Morgan', how: 'new' },
@@ -1995,22 +2643,38 @@ describe("Who's who after a trial run", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Trial run' }));
     const who = await screen.findByLabelText("Who's who");
-    const morgan = within(who).getByLabelText('Profile for Morgan');
+    const morgan = within(who).getByLabelText('User for Morgan');
     expect(morgan).toHaveValue('0');
     expect(within(who).getByText(/Morgan \(Ombi admin\)/)).toBeInTheDocument();
-    expect(within(who).getByLabelText('Profile for Riley')).toHaveValue('1');
+    expect(within(who).getByLabelText('User for Riley')).toHaveValue('1');
     expect(screen.getByRole('button', { name: 'Copy now' })).toBeEnabled();
 
     await user.selectOptions(morgan, 'Riley (already here)');
     expect(await screen.findByText('Saved. Do a trial run again to check it before copying.')).toBeInTheDocument();
     expect(bodyOf(fetchMock, 'PUT', '/api/settings/ombi/matches')).toEqual({ matches: { 'u-m': 1 } });
-    expect(within(who).getByLabelText('Profile for Morgan')).toHaveValue('1');
+    expect(within(who).getByLabelText('User for Morgan')).toHaveValue('1');
     // The totals changed, so copying waits for another trial run.
     expect(screen.getByRole('button', { name: 'Copy now' })).toBeDisabled();
   });
 });
 
-describe('Delete my profile', () => {
+describe('Export my data', () => {
+  it('is one download on My account, and Delete says to export first', async () => {
+    const prefs = { email: null, email_alerts: false, email_events: [], choices: [], email_ready: false };
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/account/alerts': prefs,
+    });
+    renderAt('/account');
+    const link = await screen.findByRole('link', { name: 'Export my data' });
+    expect(link).toHaveAttribute('href', '/api/account/export');
+    expect(link).toHaveAttribute('download');
+    expect(screen.getByText(/Export your data first if you want a copy/)).toBeInTheDocument();
+  });
+});
+
+describe('Delete my account', () => {
   it('asks for the password, deletes and signs out', async () => {
     let deleted = false;
     const prefs = { email: null, email_alerts: false, email_events: [], choices: [], email_ready: false };
@@ -2023,15 +2687,15 @@ describe('Delete my profile', () => {
         return reply(200, { ok: true });
       },
     });
-    vi.stubGlobal('confirm', vi.fn(() => true));
     renderAt('/account');
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: 'Delete my profile…' }));
-    await user.type(screen.getByLabelText('Password to delete my profile'), 'first password 1');
+    await user.click(await screen.findByRole('button', { name: 'Delete my account…' }));
+    await user.type(screen.getByLabelText('Password to delete my account'), 'first password 1');
     await user.click(screen.getByRole('button', { name: 'Delete for good' }));
+    await user.click(within(screen.getByRole('alertdialog', { name: 'Delete your account?' })).getByRole('button', { name: 'Delete my account' }));
     expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
     expect(bodyOf(fetchMock, 'POST', '/api/account/delete')).toEqual({ password: 'first password 1' });
-    expect(screen.getByRole('link', { name: 'Privacy' })).toHaveAttribute('href', '/privacy');
+    expect(screen.getByRole('link', { name: 'Privacy' })).toHaveAttribute('href', '/privacy?lang=en');
   });
 });
 
@@ -2094,7 +2758,7 @@ describe('Title and people pages', () => {
     expect(screen.getByText('Action, Science Fiction')).toBeInTheDocument();
     // The trailer plays in a pop-up with YouTube's privacy player, and can
     // go to YouTube; Esc closes it and puts focus back.
-    const trailerButton = screen.getByRole('button', { name: 'Watch the trailer' });
+    const trailerButton = screen.getByRole('button', { name: 'Trailer of The Matrix' });
     await user.click(trailerButton);
     const dialog = screen.getByRole('dialog', { name: 'Trailer: The Matrix' });
     const player = within(dialog).getByTitle('Trailer: The Matrix');
@@ -2108,7 +2772,8 @@ describe('Title and people pages', () => {
     await user.click(trailerButton);
     await user.click(screen.getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'IMDb' })).toHaveAttribute('href', 'https://www.imdb.com/title/tt0133093/');
+    expect(screen.getByRole('link', { name: 'The Matrix on IMDb' })).toHaveAttribute('href', 'https://www.imdb.com/title/tt0133093/');
+    expect(screen.getByRole('link', { name: 'The Matrix on TMDB' })).toHaveAttribute('href', 'https://www.themoviedb.org/movie/603');
     const cast = screen.getByRole('region', { name: 'Cast' });
     expect(within(cast).getByRole('link', { name: /Keanu Reeves/ })).toHaveAttribute('href', '/person/6384');
     expect(within(cast).getByText('Neo')).toBeInTheDocument();
@@ -2117,6 +2782,57 @@ describe('Title and people pages', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('The Matrix is requested and waits for approval.');
     expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({ kind: 'movie', tmdb_id: 603 });
     expect(await screen.findByText('You asked for it')).toBeInTheDocument();
+  });
+
+  it('fills cast cards: photos with where they came from, film strips for nobody', async () => {
+    const cast = [
+      { id: 6384, name: 'Keanu Reeves', photo: 'https://image.tmdb.org/k.jpg', photo_from: 'tmdb', character: 'Neo' },
+      { id: 2975, name: 'Helen Hughes', photo: 'https://metadata-static.plex.tv/h.jpg', photo_from: 'plex', character: 'Mary' },
+      { id: 530, name: 'Mathew Mackay', photo: null, photo_from: null, character: 'Michael, a boy who loses all of his hair' },
+    ];
+    let badges = true;
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/title/movie/603': () => reply(200, { ...movie, state: 'available', cast, photo_badges: badges }),
+    });
+    const { unmount } = renderAt('/title/movie/603');
+    const region = await screen.findByRole('region', { name: 'Cast' });
+    expect(within(region).getByTitle('Photo from Plex')).toBeInTheDocument();
+    expect(within(region).getByTitle('Photo from TMDB')).toBeInTheDocument();
+    // Nobody has a photo of him: his initials on a film strip.
+    expect(within(region).getByText('MM')).toBeInTheDocument();
+    expect(within(region).getByTitle('Michael, a boy who loses all of his hair')).toHaveClass('truncate');
+    // On the server: one row (DESIGN-RULES C2.5): where it stands, the quiet
+    // links, then "…" with Get a better copy and Report a problem.
+    const where = screen.getByText('On the server');
+    const more = screen.getByRole('button', { name: 'More for The Matrix' });
+    expect(more.parentElement.parentElement).toBe(where.closest('.flex-wrap'));
+    const user = userEvent.setup();
+    await user.click(more);
+    expect(screen.getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['Get a better copy', 'Report a problem']);
+    await user.click(screen.getByRole('menuitem', { name: 'Report a problem' }));
+    expect(await screen.findByRole('group', { name: /What's wrong with The Matrix/ })).toBeInTheDocument();
+    unmount();
+    // The admin turned the badges off.
+    badges = false;
+    renderAt('/title/movie/603');
+    const again = await screen.findByRole('region', { name: 'Cast' });
+    expect(within(again).queryByTitle('Photo from Plex')).not.toBeInTheDocument();
+  });
+
+  it('credits a Wikimedia Commons photo on the person page', async () => {
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/person/530': {
+        id: 530, name: 'Carrie-Anne Moss', photo: 'https://upload.wikimedia.org/m.jpg', photo_from: 'wikimedia', photo_badges: true,
+        photo_credit: { by: 'Jane Photo', license: 'CC BY-SA 4.0', license_url: 'https://creativecommons.org/licenses/by-sa/4.0', url: 'https://commons.wikimedia.org/wiki/File:M.jpg' },
+        bio: '', born: null, died: null, place: null, known_for: 'Acting', imdb_id: null, credits: [],
+      },
+    });
+    renderAt('/person/530');
+    expect(await screen.findByRole('link', { name: 'Jane Photo' })).toHaveAttribute('href', 'https://commons.wikimedia.org/wiki/File:M.jpg');
+    expect(screen.getByRole('link', { name: 'CC BY-SA 4.0' })).toHaveAttribute('href', 'https://creativecommons.org/licenses/by-sa/4.0');
+    expect(screen.getByTitle('Photo from Wikimedia Commons')).toBeInTheDocument();
   });
 
   it("opens a show from its TVDB number and requests the seasons it's missing", async () => {
@@ -2131,7 +2847,8 @@ describe('Title and people pages', () => {
     expect(screen.getByText('2008–2013 · TV-MA · 47 min an episode · 3 seasons, 33 episodes')).toBeInTheDocument();
     expect(screen.getByLabelText('Season 1')).toBeDisabled();
     expect(screen.getByRole('link', { name: 'Vince Gilligan' })).toHaveAttribute('href', '/person/66633');
-    expect(screen.getByText('33 episodes')).toBeInTheDocument();
+    // One line under the name: who they play; their episodes in its tooltip.
+    expect(screen.getByTitle('Walter White (33 episodes)')).toHaveTextContent('Walter White');
     await user.click(screen.getByRole('button', { name: 'Request 2 seasons' }));
     expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({ kind: 'tv', tvdb_id: 81189, seasons: [2, 3] });
   });
@@ -2156,7 +2873,7 @@ describe('Title and people pages', () => {
     const user = userEvent.setup();
     expect(await screen.findByRole('heading', { level: 1, name: 'Keanu Reeves' })).toBeInTheDocument();
     expect(screen.getByText('Known for acting')).toBeInTheDocument();
-    expect(screen.getByText(/^Born September 2, 1964 in Beirut, Lebanon \(age \d+\)$/)).toBeInTheDocument();
+    expect(screen.getByText(/^Born Sep 2, 1964 in Beirut, Lebanon \(age \d+\)$/)).toBeInTheDocument();
     const acting = screen.getByRole('region', { name: 'Acting' });
     expect(within(acting).getByRole('link', { name: 'Seasons of Breaking Bad' })).toHaveAttribute('href', '/title/tv/1396');
     expect(within(acting).getByText('Partly here')).toBeInTheDocument();
@@ -2187,7 +2904,7 @@ describe('Title and people pages', () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'People' }));
     await user.type(screen.getByPlaceholderText('Find an actor, director or writer'), 'keanu');
-    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await searchNow(user);
     expect(await screen.findByRole('link', { name: 'Keanu Reeves' })).toHaveAttribute('href', '/person/6384');
     expect(screen.getByText('The Matrix, John Wick')).toBeInTheDocument();
   });
@@ -2252,7 +2969,7 @@ describe('Book series', () => {
   const search = async (user, words = 'lantern coast') => {
     await user.click(await screen.findByRole('button', { name: 'Books' }));
     await user.type(screen.getByPlaceholderText(/Find a book/), words);
-    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await searchNow(user);
   };
   const Q = 'q=lantern%20coast';
 
@@ -2415,7 +3132,7 @@ describe('Book series', () => {
     expect(tooMany(todo, both, { limit: 10, remaining: 5, days: 7 }))
       .toBe('That counts as 6 books, and you can still ask for 5. An ebook and its audiobook count as 2.');
     expect(tooMany(todo, both, { limit: 10, remaining: 0, days: 7 })).toBe("You've used your 10 books for the last 7 days.");
-    expect(tooMany(todo, both, { limit: 0, remaining: 0, days: 7 })).toBe("Your profile isn't set up to request books.");
+    expect(tooMany(todo, both, { limit: 0, remaining: 0, days: 7 })).toBe("Your account isn't set up to request books.");
     expect(tooMany(todo, both, none)).toBeNull();
     expect(standLine([], both)).toBe('');
     expect(placeLine({ place: 2.5 })).toBe('Book 2.5');
@@ -2476,7 +3193,7 @@ describe('Books and authors', () => {
     });
     renderAt('/book/hardcover/hc-1');
     expect(await screen.findByText(
-      'Audiobook: still looking. Last checked today at 9:15 am. No copy has turned up yet, and it keeps checking by itself.',
+      'Audiobook: still looking. Last checked today at 9:15 AM. No copy has turned up yet, and it keeps checking by itself.',
     )).toBeInTheDocument();
     expect(screen.queryByText(/^Ebook: still looking/)).not.toBeInTheDocument();
   });
@@ -2655,7 +3372,7 @@ describe('Books and authors', () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Books' }));
     await user.type(screen.getByLabelText('Search'), 'elantris');
-    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await searchNow(user);
     expect(await screen.findByRole('link', { name: 'Brandon Sanderson' })).toHaveAttribute('href', '/author?name=Brandon%20Sanderson');
     expect(screen.getByRole('link', { name: 'Elantris' })).toHaveAttribute('href', '/book/hardcover/hc-4');
   });
@@ -2807,10 +3524,4058 @@ describe('Comics', () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Comics' }));
     await user.type(screen.getByRole('textbox', { name: 'Search' }), 'saga');
-    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await searchNow(user);
     expect(await screen.findByRole('link', { name: 'Saga' })).toHaveAttribute('href', '/comic/run/99');
     expect(screen.getByText('2012 · Image · 3 issues')).toBeInTheDocument();
     expect(screen.getByText('Space opera.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Request run: Saga' })).toBeInTheDocument();
+  });
+});
+
+describe('Appearance', () => {
+  it('picks System, Light or Dark for this browser', async () => {
+    const prefs = { email: null, email_alerts: false, email_events: [], choices: [], email_ready: false };
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/account/alerts': prefs,
+    });
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} })));
+    localStorage.removeItem('requestarr.theme');
+    renderAt('/account');
+    const user = userEvent.setup();
+    const group = await screen.findByRole('radiogroup', { name: 'Appearance' });
+    expect(within(group).getByRole('radio', { name: 'System' })).toHaveAttribute('aria-checked', 'true');
+    await user.click(within(group).getByRole('radio', { name: 'Light' }));
+    expect(within(group).getByRole('radio', { name: 'Light' })).toHaveAttribute('aria-checked', 'true');
+    expect(document.documentElement.dataset.theme).toBe('light');
+    expect(localStorage.getItem('requestarr.theme')).toBe('light');
+    await user.click(within(group).getByRole('radio', { name: 'System' }));
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(localStorage.getItem('requestarr.theme')).toBeNull();
+  });
+});
+
+describe('About', () => {
+  it("shows TMDB's logo and notice, word for word, with the other credits", async () => {
+    const prefs = { email: null, email_alerts: false, email_events: [], choices: [], email_ready: false };
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/account/alerts': prefs,
+    });
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll; // jsdom has none
+    renderAt('/account#about');
+    const about = await screen.findByRole('region', { name: 'About' });
+    // It scrolls once the page has drawn, which can be a moment after.
+    await vi.waitFor(() => expect(scroll).toHaveBeenCalled());
+    expect(within(about).getByRole('img', { name: 'TMDB' })).toHaveAttribute('src', '/tmdb.svg');
+    expect(about).toHaveTextContent(
+      'This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.',
+    );
+    expect(about).toHaveTextContent('Trending and Popular books come from Open Library.');
+    expect(within(about).getByRole('link', { name: 'Source code' })).toHaveAttribute(
+      'href',
+      'https://github.com/mrjustinstudio/requestarr',
+    );
+    expect(within(about).getByRole('link', { name: 'Privacy' })).toHaveAttribute('href', '/privacy?lang=en');
+  });
+});
+
+describe('Backups', () => {
+  const BACKUP = {
+    name: 'requestarr-20261227-030000-daily.zip', kind: 'daily', size: 2_400_000, version: '0.9.0', schema: 2,
+    made_at: '2026-12-27T03:00:00+00:00',
+  };
+
+  it('lists backups, backs up now, and restores only after asking', async () => {
+    const restoreReply = { restored: BACKUP, before: { ...BACKUP, kind: 'before-restore' } };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/backups': { settings: { daily: true, keep: 7 }, backups: [BACKUP] },
+      'POST /api/settings/backups': () => reply(201, { ...BACKUP, kind: 'manual', size: 2_000 }),
+      [`POST /api/settings/backups/${BACKUP.name}/restore`]: () => reply(200, restoreReply),
+    });
+    renderAt('/settings/backups');
+    expect(await screen.findByText('Daily')).toBeInTheDocument();
+    expect(screen.getByText('2.3 MB')).toBeInTheDocument();
+    expect(screen.getByText(/contain your keys/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Download the backup/ })).toHaveAttribute(
+      'href', `/api/settings/backups/${BACKUP.name}`,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Back up now' }));
+    expect(await screen.findByText('Backed up (2.0 KB).')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Restore the backup from/ }));
+    const ask = screen.getByRole('alertdialog');
+    expect(within(ask).getByText(/backs up how things are now first/)).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([u]) => u.endsWith('/restore'))).toBe(false);
+    await user.click(within(ask).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Restore the backup from/ }));
+    await user.click(screen.getByRole('button', { name: 'Yes, restore' }));
+    expect(await screen.findByText(/Restored the backup from/)).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', `/api/settings/backups/${BACKUP.name}/restore`)).toEqual({ confirm: true });
+  });
+
+  it('restores an uploaded file after asking, and saves the daily choice', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/backups': { settings: { daily: true, keep: 7 }, backups: [] },
+      'POST /api/settings/backups/upload': () => reply(200, { restored: BACKUP, before: BACKUP }),
+      'PUT /api/settings/backups/settings': () => reply(200, { daily: false, keep: 3 }),
+    });
+    renderAt('/settings/backups');
+    expect(await screen.findByText('No backups yet.')).toBeInTheDocument();
+    const user = userEvent.setup();
+    const file = new File(['PK'], 'old.zip', { type: 'application/zip' });
+    await user.upload(screen.getByLabelText('Backup file to restore'), file);
+    expect(screen.getByText('Restore from old.zip?')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Yes, restore' }));
+    expect(await screen.findByText(/Restored the backup from/)).toBeInTheDocument();
+    const upload = fetchMock.mock.calls.find(([u]) => u === '/api/settings/backups/upload');
+    expect(upload[1].body).toBe(file);
+    await user.click(screen.getByLabelText('Back up by itself once a day'));
+    const keep = screen.getByLabelText('Daily backups to keep');
+    await user.clear(keep);
+    await user.type(keep, '0');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    await user.clear(keep);
+    await user.type(keep, '3');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(bodyOf(fetchMock, 'PUT', '/api/settings/backups/settings')).toEqual({ daily: false, keep: 3 }),
+    );
+  });
+});
+
+describe('System', () => {
+  const TODAY_2_10 = (() => {
+    const d = new Date();
+    d.setHours(14, 10, 0, 0);
+    return d.toISOString();
+  })();
+  const INFO = {
+    version: '0.9.0', schema_version: 2, database_bytes: 5_300_000, free_bytes: 900_000_000_000,
+    last_backup: { name: 'requestarr-20261227-030000-daily.zip', made_at: '2026-12-27T03:00:00+00:00' },
+    update: {
+      on: true, current: '0.9.0', newer: true, checked_at: '2026-12-27T09:00:00+00:00',
+      tried_at: '2026-12-28T09:00:00+00:00', problem: 'ConnectError',
+      latest: { version: '1.0.0', url: 'https://github.com/mrjustinstudio/requestarr/releases/tag/v1.0.0' },
+    },
+    checks: [
+      { key: 'database', name: 'Database', ok: true, detail: 'The database answers.', fix: null },
+      { key: 'space', name: 'Free space', ok: false, detail: 'Only 0.4 GB left in the data folder.', fix: 'install' },
+      { key: 'tasks', name: 'Tasks', ok: false, detail: 'Last run failed: Check requests.', fix: 'tasks' },
+      { key: 'reach:sonarr:2', name: 'Sonarr', ok: false, detail: "Can't reach Sonarr.", fix: 'connections', since: TODAY_2_10 },
+    ],
+    about: {
+      version: '0.9.0', schema_version: 2, started_at: '2026-12-27T08:00:00+00:00', runtime: 'Python 3.15.0 on Linux',
+      in_docker: true, data_dir: '/data', url_base: null,
+    },
+    jobs: [
+      { key: 'requests', label: 'Check requests', every_seconds: 300, on: true, running: false,
+        last_start: '2026-12-27T10:00:00+00:00', last_end: '2026-12-27T10:00:02+00:00', last_ok: false,
+        last_error: 'Sonarr took too long', next_at: '2026-12-27T10:05:02+00:00' },
+      { key: 'backup', label: 'Daily backup', every_seconds: 3600, on: true, running: false, last_start: null,
+        last_end: null, last_ok: null, last_error: null, next_at: '2026-12-27T11:00:00+00:00' },
+    ],
+  };
+
+  const UPDATES = {
+    ...INFO.update,
+    page: 'https://github.com/mrjustinstudio/requestarr/releases',
+    releases: [
+      { version: '1.0.0', url: 'https://github.com/mrjustinstudio/requestarr/releases/tag/v1.0.0',
+        published_at: '2027-01-05T12:00:00Z', running: false, newer: true,
+        notes: '## Added\n- **Restart** from the account menu\n- See [the guide](https://example.com/guide) for `docker`' },
+      { version: '0.9.0', url: 'https://github.com/mrjustinstudio/requestarr/releases/tag/v0.9.0',
+        published_at: '2026-12-20T12:00:00Z', running: true, newer: false, notes: '' },
+    ],
+  };
+
+  it('Status shows the health checks with a way to fix each, and the old address still opens it', async () => {
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/system/update': INFO.update,
+      'GET /api/system/info': INFO,
+      'GET /api/system/badge': { problems: 2, update: true, count: 3 },
+    });
+    renderAt('/settings/status');
+    expect(await screen.findByRole('heading', { level: 1, name: 'System' })).toBeInTheDocument();
+    const health = await screen.findByRole('region', { name: 'Health' });
+    expect(within(health).getByText('3 things need a look.')).toBeInTheDocument();
+    const checks = within(health).getAllByRole('listitem');
+    expect(checks[0]).toHaveTextContent('Database: fine');
+    expect(within(checks[0]).queryByRole('link')).not.toBeInTheDocument();
+    expect(within(checks[1]).getByRole('link', { name: 'How to fix: Free space' })).toHaveAttribute('href', 'https://wiki.mrjustin.studio/requestarr/install');
+    expect(within(checks[2]).getByRole('link', { name: 'How to fix: Tasks' })).toHaveAttribute('href', '/system/tasks');
+    // An app that stopped answering: since when, and Connections to put it right.
+    expect(checks[3]).toHaveTextContent("Can't reach Sonarr.");
+    expect(checks[3]).toHaveTextContent('Since 2:10 PM');
+    expect(within(checks[3]).getByRole('link', { name: 'How to fix: Sonarr' })).toHaveAttribute('href', '/settings/connections');
+    const about = screen.getByRole('region', { name: 'About' });
+    expect(within(about).getByText(/database schema 2/)).toBeInTheDocument();
+    expect(within(about).getByText('5.1 MB')).toBeInTheDocument();
+    expect(within(about).getByText('Python 3.15.0 on Linux · in Docker')).toBeInTheDocument();
+    expect(within(about).getByRole('link', { name: "What's new" })).toHaveAttribute('href', '/system/updates');
+    // The sidebar's System link counts what needs a look; Settings no longer has these tabs.
+    expect(await screen.findAllByRole('link', { name: 'System, 3 need a look' })).not.toHaveLength(0);
+    expect(screen.getByRole('link', { name: 'Status' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.queryByRole('navigation', { name: 'Settings sections' })).not.toBeInTheDocument();
+  });
+
+  it('Status copies diagnostics, or shows them where the browser can\'t copy', async () => {
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/system/update': INFO.update,
+      'GET /api/system/info': INFO,
+      'GET /api/system/badge': { problems: 0, update: false, count: 0 },
+      'GET /api/system/diagnostics': { text: 'Requestarr diagnostics, made now\n' },
+    });
+    renderAt('/system/status');
+    const user = userEvent.setup();
+    // After setup, which puts in its own clipboard.
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    await user.click(await screen.findByRole('button', { name: 'Copy diagnostics' }));
+    expect(await screen.findByText('Diagnostics copied. Paste them into your bug report.')).toBeInTheDocument();
+    expect(writeText).toHaveBeenCalledWith('Requestarr diagnostics, made now\n');
+    // No clipboard (an http:// address): the report to copy by hand.
+    writeText.mockImplementation(() => Promise.reject(new Error('not allowed')));
+    await user.click(screen.getByRole('button', { name: 'Copy diagnostics' }));
+    const box = await screen.findByLabelText("This browser can't copy here. Select it all and copy it:");
+    expect(box).toHaveValue('Requestarr diagnostics, made now\n');
+    // The keyboard (and a screen reader) lands on it.
+    await waitFor(() => expect(box).toHaveFocus());
+    delete navigator.clipboard;
+  });
+
+  it('Tasks lists what runs by itself and runs one now', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/system/update': INFO.update,
+      'GET /api/system/info?checks=false': {
+        ...INFO,
+        checks: null,
+        jobs: [...INFO.jobs, { key: 'update', label: 'Look for a new version', every_seconds: 86400, on: true,
+          running: false, last_start: '2026-12-28T09:00:00+00:00', last_end: '2026-12-28T09:00:01+00:00',
+          last_ok: true, last_error: null, next_at: '2026-12-29T09:00:00+00:00' }],
+      },
+      'POST /api/system/jobs/backup/run': () => reply(202, { started: 'backup' }),
+    });
+    renderAt('/system/tasks');
+    const tasks = await screen.findByRole('region', { name: 'Tasks' });
+    expect(within(tasks).getByText('Every 5 minutes')).toBeInTheDocument();
+    expect(within(tasks).getByText('failed: Sonarr took too long')).toBeInTheDocument();
+    expect(within(tasks).getByText('Not run yet')).toBeInTheDocument();
+    // The version check keeps its last answer, so its row says GitHub couldn't be reached.
+    expect(within(tasks).getByText("failed: GitHub couldn't be reached.")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(within(tasks).getByRole('button', { name: 'Run now: Daily backup' }));
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([u, i]) => u === '/api/system/jobs/backup/run' && i.method === 'POST')).toBe(true),
+    );
+    // Run now waits a moment for the task before it lets go of the buttons.
+    await waitFor(() => expect(within(tasks).getByRole('button', { name: 'Refresh' })).toBeEnabled(), { timeout: 4000 });
+  });
+
+  it('Updates lists every version with its notes, as text, and turns the check off', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/system/update': INFO.update,
+      'GET /api/system/updates': UPDATES,
+      'PUT /api/system/update': () => reply(200, { ...INFO.update, on: false }),
+      'POST /api/system/update/check': () => reply(200, INFO.update),
+    });
+    renderAt('/system/updates');
+    const versions = await screen.findByRole('region', { name: 'Versions' });
+    const [newest, mine] = within(versions).getAllByRole('listitem').filter((li) => li.parentElement.getAttribute('aria-label') === 'Versions');
+    expect(within(newest).getByRole('heading', { name: 'Requestarr 1.0.0' })).toBeInTheDocument();
+    expect(within(newest).getByText('New')).toBeInTheDocument();
+    expect(within(newest).getByText('Restart').tagName).toBe('STRONG');
+    expect(within(newest).getByText('docker').tagName).toBe('CODE');
+    // A link in the notes shows as its words only.
+    expect(within(newest).getByText(/See the guide for/)).toBeInTheDocument();
+    expect(within(newest).queryByRole('link', { name: 'the guide' })).not.toBeInTheDocument();
+    expect(within(newest).getByRole('link', { name: 'Requestarr 1.0.0 on GitHub' })).toHaveAttribute('href', UPDATES.releases[0].url);
+    expect(within(mine).getByText("You're on this one")).toBeInTheDocument();
+    expect(within(mine).getByText('No notes for this version.')).toBeInTheDocument();
+    const updates = screen.getByRole('region', { name: 'Updates' });
+    expect(within(updates).getByText(/This server runs Requestarr 0.9.0/)).toHaveTextContent('Requestarr 1.0.0 is out.');
+    expect(within(updates).queryByRole('link', { name: "What's new" })).not.toBeInTheDocument();
+    expect(within(updates).getByText('docker compose pull && docker compose up -d')).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(within(updates).getByRole('button', { name: 'Look now' }));
+    expect(await screen.findByText('Checked for new versions.')).toBeInTheDocument();
+    await user.click(within(updates).getByLabelText('Look for new versions once a day'));
+    await waitFor(() => expect(bodyOf(fetchMock, 'PUT', '/api/system/update')).toEqual({ on: false }));
+  });
+
+  it('Events says what happened in words, by area, and pages back', async () => {
+    const page1 = {
+      events: [
+        { id: 9, at: '2026-12-29T10:00:00+00:00', who: 'Boss', action: 'settings.save', target: 'photos' },
+        { id: 8, at: '2026-12-29T09:00:00+00:00', who: null, action: 'user.add', target: 'pal' },
+        { id: 7, at: '2026-12-29T08:00:00+00:00', who: 'Boss', action: 'user.turn_off', target: null },
+        { id: 6, at: '2026-12-29T07:00:00+00:00', who: null, action: 'user.lost_access', target: 'kid' },
+        { id: 5, at: '2026-12-29T06:00:00+00:00', who: 'Boss', action: 'user.change', target: null },
+        { id: 4, at: '2026-12-29T05:00:00+00:00', who: 'Boss', action: 'freeup.free', target: 'Lost (2004)|2' },
+        { id: 3, at: '2026-12-29T04:00:00+00:00', who: 'Boss', action: 'connection.save', target: 'email' },
+      ],
+      more: true,
+      kept_days: 90,
+    };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/system/update': INFO.update,
+      'GET /api/system/badge': { problems: 0, update: false, count: 0 },
+      'GET /api/system/events': page1,
+      'GET /api/system/events?before=3': {
+        events: [{ id: 2, at: '2026-12-28T07:00:00+00:00', who: 'Boss', action: 'setup.admin', target: null }],
+        more: false,
+        kept_days: 90,
+      },
+      'GET /api/system/events?area=key': { events: [], more: false, kept_days: 90 },
+    });
+    renderAt('/system/events');
+    const region = await screen.findByRole('region', { name: 'Events' });
+    expect(await within(region).findByText('Boss changed the settings: photo badges.')).toBeInTheDocument();
+    // A deleted user's name is gone on the server; the page says so.
+    expect(within(region).getByText('A deleted user added the user pal.')).toBeInTheDocument();
+    expect(within(region).getByText('Boss turned off a deleted user.')).toBeInTheDocument();
+    expect(within(region).getByText('kid was turned off: their media server account lost access.')).toBeInTheDocument();
+    expect(within(region).getByText('Boss changed a user that was later deleted.')).toBeInTheDocument();
+    expect(within(region).getByText('Boss freed up the space Lost (2004), Season 2 took.')).toBeInTheDocument();
+    expect(within(region).getByText('Boss saved the Email connection.')).toBeInTheDocument();
+    expect(within(region).getByRole('table', { name: 'Events' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Events' })).toHaveAttribute('aria-current', 'page');
+    fireEvent.click(within(region).getByRole('button', { name: 'Show older' }));
+    expect(await within(region).findByText('Boss set up Requestarr and became its first admin.')).toBeInTheDocument();
+    expect(within(region).queryByRole('button', { name: 'Show older' })).not.toBeInTheDocument();
+    fireEvent.change(within(region).getByRole('combobox', { name: 'Show' }), { target: { value: 'key' } });
+    expect(await within(region).findByText('Nothing has happened yet.')).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([u]) => u === '/api/system/events?area=key')).toBe(true);
+  });
+
+  it('the old Logs address opens System, Logs', async () => {
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/system/update': INFO.update,
+      'GET /api/system/logs': { entries: [{ id: 1, time: '2026-12-29T10:00:00', level: 'INFO', logger: 'requestarr', message: 'Started' }] },
+    });
+    renderAt('/logs');
+    expect(await screen.findByText('Started')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Logs' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('shows admins a banner for a newer release, until they hide it', async () => {
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/system/update': INFO.update,
+      'GET /api/requests/mine?show=all&sort=new': minePage([]),
+    });
+    localStorage.removeItem('requestarr.update-dismissed');
+    renderAt('/requests');
+    const banner = await screen.findByText(/Requestarr 1.0.0 is out/);
+    expect(banner).toHaveTextContent('You have 0.9.0');
+    expect(within(banner).getByRole('link', { name: "What's new" })).toHaveAttribute('href', '/system/updates');
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Hide until the next version' }));
+    expect(screen.queryByText(/Requestarr 1.0.0 is out/)).not.toBeInTheDocument();
+    expect(localStorage.getItem('requestarr.update-dismissed')).toBe('1.0.0');
+  });
+
+  it("doesn't ask for new versions for people who aren't admins", async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/requests/mine?show=all&sort=new': minePage([]),
+    });
+    renderAt('/requests');
+    await screen.findByRole('heading', { name: /My requests/ });
+    expect(fetchMock.mock.calls.some(([u]) => u === '/api/system/update')).toBe(false);
+    expect(fetchMock.mock.calls.some(([u]) => u === '/api/system/badge')).toBe(false);
+    expect(screen.queryByRole('link', { name: /^System/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('Admin keys', () => {
+  it('makes an admin key that says who it acts as', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/apps': [],
+      'POST /api/settings/apps': () =>
+        reply(201, {
+          id: 5, name: 'Dashboard', prefix: 'rqa_wxyz', scope: 'admin', acts_as: 'Boss', created_at: null,
+          last_used_at: null, key: 'rqa_wxyz-made-up-admin-key',
+        }),
+    });
+    renderAt('/settings/apps');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('radio', { name: 'Admin key' }));
+    await user.type(screen.getByLabelText('App name'), 'Dashboard');
+    await user.click(screen.getByRole('button', { name: 'Make a key' }));
+    expect(await screen.findByText('rqa_wxyz-made-up-admin-key')).toBeInTheDocument();
+    expect(screen.getByText(/Copy this admin key for Dashboard/)).toBeInTheDocument();
+    expect(screen.getByText('admin key, acts as Boss')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/settings/apps')).toEqual({ name: 'Dashboard', scope: 'admin' });
+  });
+});
+
+describe('Webhooks', () => {
+  const CHOICES = {
+    kinds: ['discord', 'ntfy', 'webhook'],
+    events: [
+      { event: 'request_new', label: 'A new request waits for approval' },
+      { event: 'request_ready', label: 'A request is ready' },
+    ],
+    placeholders: [{ name: 'subject', about: "The alert's first line" }],
+    default_template: '{\n  "subject": "{{subject}}"\n}',
+  };
+  const discord = {
+    id: 3, kind: 'discord', name: 'Family Discord', url_hint: 'https://discord.com/…', secret_set: false,
+    template: null, events: ['request_ready'], enabled: true, last_sent_at: '2026-12-27T10:00:00+00:00',
+    last_ok: false, last_error: 'Discord says there\'s nothing at that address (404). Was it deleted?',
+  };
+
+  it('adds a Discord target with the alerts ticked', async () => {
+    const made = { ...discord, id: 4, events: ['request_new'], last_sent_at: null, last_ok: null, last_error: null };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/webhooks': { targets: [], ...CHOICES },
+      'POST /api/settings/webhooks/test': { ok: true, detail: 'Sent. Look in Family Discord.' },
+      'POST /api/settings/webhooks': () => reply(201, made),
+    });
+    renderAt('/settings/webhooks');
+    expect(await screen.findByText('None yet.')).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Add one' }));
+    const form = screen.getByRole('dialog', { name: 'Add a webhook' });
+    expect(within(form).getByLabelText('Where to send')).toHaveFocus();
+    await user.type(within(form).getByLabelText('Name'), 'Family Discord');
+    await user.type(within(form).getByLabelText('Discord webhook address'), 'https://discord.com/api/webhooks/1/x');
+    await user.click(within(form).getByLabelText('A request is ready'));
+    expect(within(form).queryByLabelText('JSON to send')).not.toBeInTheDocument();
+    // Test sends to what's typed, before it's saved.
+    await user.click(within(form).getByRole('button', { name: 'Test' }));
+    expect(await within(form).findByText('Sent. Look in Family Discord.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/settings/webhooks/test')).toEqual({
+      name: 'Family Discord', kind: 'discord', url: 'https://discord.com/api/webhooks/1/x',
+    });
+    await user.click(within(form).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Saved.')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(await screen.findByText('Nothing sent yet')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/settings/webhooks')).toEqual({
+      kind: 'discord', name: 'Family Discord', url: 'https://discord.com/api/webhooks/1/x', events: ['request_new'],
+    });
+  });
+
+  it('shows the last failure, tests it, and edits without sending the saved address', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/webhooks': { targets: [discord], ...CHOICES },
+      'POST /api/settings/webhooks/3/test': () =>
+        reply(200, { ok: true, detail: 'Sent. Look in Family Discord.', target: { ...discord, last_ok: true, last_error: null } }),
+      'PATCH /api/settings/webhooks/3': () => reply(200, { ...discord, name: 'House', last_ok: true, last_error: null }),
+    });
+    renderAt('/settings/webhooks');
+    expect(await screen.findByText(/failed: Discord says/)).toBeInTheDocument();
+    expect(screen.getByText('A request is ready')).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Send Family Discord a test' }));
+    expect(await screen.findByText('Sent. Look in Family Discord.')).toBeInTheDocument();
+    expect(screen.getByText('worked')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Edit Family Discord' }));
+    const form = screen.getByRole('dialog', { name: 'Edit Family Discord' });
+    expect(within(form).getByLabelText('Discord webhook address')).toHaveAttribute(
+      'placeholder', 'Saved (hidden): https://discord.com/…. Type a new one to change it.',
+    );
+    const name = within(form).getByLabelText('Name');
+    await user.clear(name);
+    await user.type(name, 'House');
+    await user.click(within(form).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('House')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'PATCH', '/api/settings/webhooks/3')).toEqual({ name: 'House', events: ['request_ready'] });
+  });
+
+  it('removes a saved token only on Save, and shows the server says to type it again', async () => {
+    const home = {
+      id: 5, kind: 'webhook', name: 'Home', url_hint: 'https://hooks.example.test/…', secret_set: true,
+      template: CHOICES.default_template, events: ['request_ready'], enabled: true, last_sent_at: null, last_ok: null, last_error: null,
+    };
+    let patches = 0;
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/webhooks': { targets: [home], ...CHOICES },
+      'PATCH /api/settings/webhooks/5': (init) => {
+        patches += 1;
+        const body = JSON.parse(init.body);
+        if (body.url && !('secret' in body)) {
+          return reply(422, { detail: 'Type the token again: the address changed, and the saved token only goes to the address it was typed for.' });
+        }
+        return reply(200, { ...home, secret_set: !('secret' in body && body.secret === '') });
+      },
+    });
+    renderAt('/settings/webhooks');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Edit Home' }));
+    let form = screen.getByRole('dialog', { name: 'Edit Home' });
+    await user.click(within(form).getByRole('button', { name: 'Remove the saved one' }));
+    expect(within(form).getByText('It goes when you press Save.')).toBeInTheDocument();
+    // Cancel keeps it: nothing was sent.
+    await user.click(within(form).getByRole('button', { name: 'Cancel' }));
+    expect(patches).toBe(0);
+    await user.click(screen.getByRole('button', { name: 'Edit Home' }));
+    form = screen.getByRole('dialog', { name: 'Edit Home' });
+    expect(within(form).queryByText('It goes when you press Save.')).not.toBeInTheDocument();
+    // A new address with the saved token: the server's sentence shows in the window.
+    await user.type(within(form).getByLabelText(/Address/), 'https://elsewhere.example.test/catch');
+    await user.click(within(form).getByRole('button', { name: 'Save' }));
+    expect(await within(form).findByRole('alert')).toHaveTextContent('Type the token again: the address changed');
+    await user.clear(within(form).getByLabelText(/Address/));
+    await user.click(within(form).getByRole('button', { name: 'Remove the saved one' }));
+    await user.click(within(form).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Saved.')).toBeInTheDocument();
+    const patched = fetchMock.mock.calls.filter(([u, i]) => u === '/api/settings/webhooks/5' && i?.method === 'PATCH');
+    expect(patched).toHaveLength(2);
+    expect(JSON.parse(patched[1][1].body)).toMatchObject({ secret: '' });
+    expect(JSON.parse(patched[1][1].body)).not.toHaveProperty('url');
+  });
+
+  it('a webhook gets the JSON box and its placeholders', async () => {
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/webhooks': { targets: [], ...CHOICES },
+    });
+    renderAt('/settings/webhooks');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Add one' }));
+    await user.selectOptions(screen.getByLabelText('Where to send'), 'webhook');
+    expect(screen.getByLabelText('JSON to send')).toHaveValue(CHOICES.default_template);
+    expect(screen.getByLabelText('Authorization header (optional)')).toBeInTheDocument();
+    expect(screen.getByText('{{subject}}')).toBeInTheDocument();
+  });
+
+  it('adds Telegram with its chat and bot token', async () => {
+    const made = {
+      id: 4, kind: 'telegram', name: 'Family chat', url_hint: 'chat …7890', secret_set: true, template: null,
+      events: ['request_ready'], enabled: true, last_sent_at: null, last_ok: null, last_error: null,
+    };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/webhooks': { targets: [], ...CHOICES },
+      'POST /api/settings/webhooks': () => reply(201, made),
+    });
+    renderAt('/settings/webhooks');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Add one' }));
+    const form = screen.getByRole('dialog', { name: 'Add a webhook' });
+    await user.selectOptions(within(form).getByLabelText('Where to send'), 'telegram');
+    await user.type(within(form).getByLabelText('Name'), 'Family chat');
+    await user.type(within(form).getByLabelText('Chat ID'), '-1001234567890');
+    for (const e of CHOICES.events.slice(1)) await user.click(within(form).getByLabelText(e.label));
+    const save = within(form).getByRole('button', { name: 'Save' });
+    expect(save).toBeDisabled();
+    await user.type(within(form).getByLabelText('Bot token'), '123456789:AAtoken');
+    await user.click(save);
+    expect(bodyOf(fetchMock, 'POST', '/api/settings/webhooks')).toEqual({
+      kind: 'telegram', name: 'Family chat', url: '-1001234567890', secret: '123456789:AAtoken',
+      events: [CHOICES.events[0].event],
+    });
+    expect(await screen.findByText(/Telegram · chat …7890/)).toBeInTheDocument();
+  });
+
+  it('adds Pushbullet with no channel', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/webhooks': { targets: [], ...CHOICES },
+      'POST /api/settings/webhooks': () => reply(201, {
+        id: 5, kind: 'pushbullet', name: 'Me', url_hint: 'your devices', secret_set: true, template: null,
+        events: CHOICES.events.map((e) => e.event), enabled: true, last_sent_at: null, last_ok: null, last_error: null,
+      }),
+    });
+    renderAt('/settings/webhooks');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Add one' }));
+    const form = screen.getByRole('dialog', { name: 'Add a webhook' });
+    await user.selectOptions(within(form).getByLabelText('Where to send'), 'pushbullet');
+    await user.type(within(form).getByLabelText('Name'), 'Me');
+    await user.type(within(form).getByLabelText('Access token'), 'o.abc123abc123abc123');
+    await user.click(within(form).getByRole('button', { name: 'Save' }));
+    expect(bodyOf(fetchMock, 'POST', '/api/settings/webhooks')).toMatchObject({ kind: 'pushbullet', url: '' });
+    expect(await screen.findByText(/Pushbullet · your devices/)).toBeInTheDocument();
+  });
+});
+
+describe('Changing a request', () => {
+  const show = {
+    id: 7, kind: 'tv', title: 'Bluey', year: 2018, status: 'pending', user: 'kid', seasons: [2], error: null,
+    editable: true, quality_profile_id: null, root_folder: null,
+  };
+  const seasons = [
+    { number: 1, chosen: false, free: false, state: 'available' },
+    { number: 2, chosen: true, free: true, state: 'chosen' },
+    { number: 3, chosen: false, free: true, state: 'none' },
+  ];
+
+  it('lets the person who asked change the seasons on My requests', async () => {
+    let saved = false;
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      [MINE]: () => reply(200, minePage([saved ? { ...show, seasons: [2, 3] } : show])),
+      'GET /api/requests/7/edit': { id: 7, kind: 'tv', title: 'Bluey', seasons, quality_profile_id: null, root_folder: null },
+      'PATCH /api/requests/7': () => { saved = true; return reply(200, { ...show, seasons: [2, 3] }); },
+    });
+    renderAt('/requests');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Change the seasons of Bluey' }));
+    const form = await screen.findByRole('form', { name: 'Change Bluey' });
+    expect(within(form).getByLabelText(/Season 1/)).toBeDisabled();
+    expect(within(form).getByText('(on the server)')).toBeInTheDocument();
+    expect(within(form).getByLabelText(/Season 2/)).toBeChecked();
+    // Profiles and folders are for admins and request managers.
+    expect(within(form).queryByLabelText('Quality profile')).not.toBeInTheDocument();
+    await user.click(within(form).getByLabelText(/Season 3/));
+    await user.click(within(form).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Changed Bluey.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'PATCH', '/api/requests/7')).toEqual({ seasons: [2, 3] });
+    expect(screen.queryByRole('form', { name: 'Change Bluey' })).not.toBeInTheDocument();
+  });
+
+  it("won't save with no seasons ticked", async () => {
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      [MINE]: minePage([show]),
+      'GET /api/requests/7/edit': { id: 7, kind: 'tv', title: 'Bluey', seasons, quality_profile_id: null, root_folder: null },
+    });
+    renderAt('/requests');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Change the seasons of Bluey' }));
+    const form = await screen.findByRole('form', { name: 'Change Bluey' });
+    await user.click(await within(form).findByLabelText(/Season 2/));
+    expect(within(form).getByRole('button', { name: 'Save' })).toBeDisabled();
+  });
+
+  it('lets an admin pick the profile and folder on Approvals', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/requests?status=pending': [show],
+      'GET /api/requests?status=failed': [],
+      'GET /api/requests?status=removed': [],
+      'GET /api/requests?limit=50': [],
+      'GET /api/requests/7/edit': {
+        id: 7, kind: 'tv', title: 'Bluey', seasons, quality_profile_id: null, root_folder: null,
+        quality_profiles: [{ id: 4, name: 'HD-1080p' }, { id: 7, name: 'Space saver' }],
+        root_folders: ['/tv', '/anime'], default_quality_profile_id: 7, default_root_folder: '/tv',
+      },
+      'PATCH /api/requests/7': { ...show, quality_profile_id: 4, root_folder: '/anime' },
+    });
+    renderAt('/approvals');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Change Bluey' }));
+    const form = await screen.findByRole('form', { name: 'Change Bluey' });
+    const profile = await within(form).findByLabelText('Quality profile');
+    expect([...profile.options].map((o) => o.textContent)).toEqual(["Settings' choice (Space saver)", 'HD-1080p', 'Space saver']);
+    expect([...within(form).getByLabelText('Folder').options].map((o) => o.textContent)).toEqual(["Settings' choice (/tv)", '/tv', '/anime']);
+    await user.selectOptions(profile, '4');
+    await user.selectOptions(within(form).getByLabelText('Folder'), '/anime');
+    await user.click(within(form).getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'PATCH', '/api/requests/7')).toEqual({
+      seasons: [2], quality_profile_id: 4, root_folder: '/anime',
+    }));
+  });
+
+  it('shows Approvals to a request manager but not Settings or Profiles', async () => {
+    const mia = { id: 3, username: 'mia', display_name: null, is_admin: false, can_manage: true, must_change_password: false };
+    mockFetch({
+      'GET /api/auth/status': status(mia),
+      'GET /api/requests?status=pending': [show],
+      'GET /api/requests?status=failed': [],
+      'GET /api/requests?status=removed': [],
+      'GET /api/requests?limit=50': [],
+    });
+    renderAt('/approvals');
+    expect(await screen.findByText('Waiting for you')).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: /Approvals/ }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('link', { name: /Settings/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Users/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('Profile roles and auto-approve', () => {
+  const limits = { movie: null, tv: null, book: null, game: null, comic: null };
+  const sam = {
+    id: 5, username: 'sam', display_name: null, role: 'user', role_id: 2, role_name: 'User', is_admin: false,
+    can_manage: false, is_active: true, must_change_password: false, has_password: true, auto_approve: false,
+    auto_approve_kinds: ['tv'], auto_approve_own: true, limits, role_limits: { ...limits, movie: 4 },
+  };
+
+  it('picks a role and the kinds that approve themselves', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/users': [{ ...boss, role: 'admin', is_active: true, has_password: true, auto_approve: true, auto_approve_kinds: [], limits }, sam],
+      'GET /api/roles': ROLES_REPLY,
+      'PATCH /api/users/5': { ...sam },
+      'POST /api/users': { ...sam, id: 6 },
+    });
+    renderAt('/users');
+    const user = userEvent.setup();
+    const kinds = await screen.findByRole('group', { name: 'Approved without asking for sam' });
+    expect(within(kinds).getByLabelText('TV seasons')).toBeChecked();
+    await user.click(within(kinds).getByLabelText('Movies'));
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'PATCH', '/api/users/5')).toEqual({ auto_approve_kinds: ['movie', 'tv'] }));
+    expect(screen.getByText('Their own requests approve themselves.')).toBeInTheDocument();
+
+    fetchMock.mockClear();
+    await user.click(screen.getByRole('checkbox', { name: 'Approve as User does, for sam' }));
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'PATCH', '/api/users/5')).toEqual({ auto_approve_kinds: null }));
+
+    fetchMock.mockClear();
+    const role = screen.getByLabelText('Role for sam');
+    expect([...role.options].map((o) => o.textContent)).toEqual(['Request manager', 'User', 'Kids', 'Admin']);
+    expect(role).toHaveValue('2');
+    await user.selectOptions(role, 'Kids');
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'PATCH', '/api/users/5')).toEqual({ role_id: 3 }));
+    fetchMock.mockClear();
+    await user.selectOptions(role, 'Admin');
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'PATCH', '/api/users/5')).toEqual({ role: 'admin' }));
+
+    await user.click(screen.getByRole('button', { name: 'Limits' }));
+    expect(screen.getByLabelText('Movies limit for sam')).toHaveAttribute('placeholder', 'Role: 4');
+
+    await user.type(screen.getByLabelText('New user name'), 'newbie');
+    await user.type(screen.getByLabelText('First password'), 'first password 1');
+    expect(screen.getByLabelText('Role')).toHaveValue('2');
+    await user.selectOptions(screen.getByLabelText('Role'), 'Kids');
+    await user.click(screen.getByRole('button', { name: 'Add user' }));
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'POST', '/api/users')).toEqual({
+      username: 'newbie', password: 'first password 1', role_id: 3,
+    }));
+  });
+
+  it('says what a role does', async () => {
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/users': [sam],
+      'GET /api/roles': ROLES_REPLY,
+    });
+    renderAt('/users');
+    const user = userEvent.setup();
+    expect(await screen.findByText(/Their requests wait for approval/)).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('Role'), 'Request manager');
+    expect(screen.getByText(/Approves everyone's requests, and their own approve themselves/)).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('Role'), 'Kids');
+    expect(screen.getByText(/Asks for movies\./)).toBeInTheDocument();
+  });
+});
+
+describe('Admin work a role can do', () => {
+  const RIGHTS = {
+    approve: false, see_others: false, report: true, better: true, free: true, along: true,
+    problems: false, users: false, settings: false,
+  };
+  const limits = { movie: null, tv: null, book: null, game: null, comic: null };
+
+  it('gives a settings role only the shared Settings sections', async () => {
+    mockFetch({
+      'GET /api/auth/status': status({ ...kid, rights: { ...RIGHTS, settings: true } }),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/settings/services': {},
+      'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
+    });
+    renderAt('/settings');
+    const pages = await screen.findByRole('navigation', { name: 'Settings pages' });
+    expect(within(pages).getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual([
+      '/settings/requests', '/settings/connections', '/settings/email', '/settings/webhooks',
+    ]);
+    await userEvent.setup().click(within(pages).getByRole('link', { name: /^Connections/ }));
+    expect(await screen.findByRole('button', { name: 'Set up TMDB' })).toBeInTheDocument();
+    expect([...screen.getByLabelText('Settings section').options].map((o) => o.textContent)).toEqual([
+      'Requests', 'Connections', 'Email', 'Webhooks',
+    ]);
+    expect(screen.getByRole('link', { name: 'Settings' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Users' })).not.toBeInTheDocument();
+  });
+
+  it('tells a settings role which Settings sections only admins open', async () => {
+    mockFetch({
+      'GET /api/auth/status': status({ ...kid, rights: { ...RIGHTS, settings: true } }),
+      'GET /api/alerts/count': { unread: 0 },
+    });
+    renderAt('/settings/roles');
+    expect(await screen.findByRole('heading', { name: 'Only admins can open Settings > Roles' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Go home' })).toBeInTheDocument();
+  });
+
+  it.each(['/settings/backups', '/settings/status'])('tells a settings role %s is part of System', async (path) => {
+    mockFetch({
+      'GET /api/auth/status': status({ ...kid, rights: { ...RIGHTS, settings: true } }),
+      'GET /api/alerts/count': { unread: 0 },
+    });
+    renderAt(path);
+    expect(await screen.findByRole('heading', { name: 'Only admins can open System' })).toBeInTheDocument();
+  });
+
+  it('lets a profile manager change profiles that are not admins, with roles no bigger than theirs', async () => {
+    const helper = { ...kid, id: 7, username: 'helper', rights: { ...RIGHTS, users: true } };
+    const sam = {
+      id: 5, username: 'sam', display_name: null, role: 'user', role_id: 2, role_name: 'User', is_admin: false,
+      can_manage: false, is_active: true, must_change_password: false, has_password: true, auto_approve: false,
+      auto_approve_kinds: [], auto_approve_own: false, limits, role_limits: limits,
+    };
+    const roles = {
+      ...ROLES_REPLY,
+      roles: ROLES_REPLY.roles.map((r) => ({ ...r, givable: r.key !== 'manager' })),
+    };
+    mockFetch({
+      'GET /api/auth/status': status(helper),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/users': [
+        { ...boss, role: 'admin', role_name: 'Admin', is_active: true, has_password: true, limits },
+        { ...helper, role: 'user', role_id: 2, role_name: 'User', is_active: true, has_password: true, limits },
+        sam,
+      ],
+      'GET /api/roles': roles,
+    });
+    renderAt('/users');
+    const role = await screen.findByLabelText('Role for sam');
+    expect([...role.options].map((o) => o.textContent)).toEqual(['User', 'Kids']);
+    // Admins' profiles and their own are only to look at.
+    expect(screen.queryByLabelText('Role for Boss')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Role for helper')).not.toBeInTheDocument();
+    expect([...screen.getByLabelText('Role').options].map((o) => o.textContent)).toEqual(['User', 'Kids']);
+  });
+
+  it('lets a role that handles problem reports answer them', async () => {
+    const fixer = { ...kid, rights: { ...RIGHTS, problems: true } };
+    const report = {
+      id: 3, type: 'audio', type_label: 'Wrong language', note: null, status: 'open', answer: null,
+      kind: 'movie', title: 'The Matrix', year: 1999, poster: null, platform_name: null, request_id: 5,
+      user_id: 9, user: 'sam', resolved_by: null, created_at: '2026-12-10T18:00:00+00:00', resolved_at: null,
+      at_time: null, season: null, episode: null, where: null, fix: null, fix_at: null, fix_detail: null,
+      can_fix: { replace: false, search: false, why: null },
+    };
+    mockFetch({
+      'GET /api/auth/status': status(fixer),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/problems?status=open': [report],
+    });
+    renderAt('/problems');
+    expect(await screen.findByRole('heading', { name: 'Problems' })).toBeInTheDocument();
+    expect(await screen.findByLabelText('Note about The Matrix')).toBeInTheDocument();
+  });
+});
+
+describe('Roles', () => {
+  it('lists the roles and changes one', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/roles': ROLES_REPLY,
+      'PATCH /api/roles/3': (init) => reply(200, { ...ROLES_REPLY.roles[2], ...JSON.parse(init.body) }),
+      'POST /api/roles': (init) => reply(201, roleOf({ id: 4, name: JSON.parse(init.body).name })),
+      'DELETE /api/roles/3': () => reply(409, { detail: '1 user has the Kids role. Give them another role first.' }),
+    });
+    renderAt('/settings/roles');
+    const user = userEvent.setup();
+    const kids = await screen.findByRole('region', { name: 'Kids role' });
+    // Only the kinds that are set up are offered.
+    const asks = within(kids).getByRole('group', { name: 'Can search for and ask for' });
+    expect(within(asks).getAllByRole('checkbox').map((c) => c.getAttribute('aria-label'))).toEqual([
+      'Movies: Can search for and ask for (Kids)', 'TV: Can search for and ask for (Kids)', 'Books: Can search for and ask for (Kids)',
+    ]);
+    await user.click(within(asks).getByLabelText('TV: Can search for and ask for (Kids)'));
+    await user.click(within(kids).getByLabelText('Report a problem (Kids)'));
+    await user.type(within(kids).getByLabelText('Movies limit for Kids'), '2');
+    await user.click(within(kids).getByLabelText('Movies: Approved without asking (Kids)'));
+    await user.click(within(kids).getByLabelText('Pick the server, quality profile and folder when asking for movies and shows (Kids)'));
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'PATCH', '/api/roles/3')).toEqual({
+      name: 'Kids', kinds: ['movie', 'tv'], auto_kinds: ['movie'],
+      limits: { movie: 2, tv: null, book: null, game: null, comic: null, music: null, manga: null },
+      approve: false, see_others: false, report: true, better: true, free: true, along: true, advanced: true,
+      problems: false, users: false, settings: false, four_k: false, auto_4k_kinds: [],
+    }));
+    expect(await screen.findByRole('button', { name: 'No changes' })).toBeDisabled();
+    // Starting roles can't be removed.
+    expect(within(screen.getByRole('region', { name: 'User role' })).queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument();
+    // Nobody has the Kids role (counted again on Remove), so it asks; someone
+    // got it in between, and the server says why it stays.
+    await user.click(within(kids).getByRole('button', { name: 'Remove the Kids role' }));
+    const sure = await screen.findByRole('alertdialog', { name: 'Remove the Kids role?' });
+    expect(sure).toHaveAccessibleDescription('Nobody has this role, so no user changes; routing rules stop naming it.');
+    await user.click(within(sure).getByRole('button', { name: 'Remove role' }));
+    expect(await within(kids).findByRole('alert')).toHaveTextContent('Give them another role first.');
+    await user.type(screen.getByLabelText('New role name'), 'Friends');
+    await user.click(screen.getByRole('button', { name: 'Add role' }));
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'POST', '/api/roles')).toEqual({ name: 'Friends' }));
+  });
+
+  it('saves a role with Enter in its name box', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/roles': ROLES_REPLY,
+      'PATCH /api/roles/3': (init) => reply(200, { ...ROLES_REPLY.roles[2], ...JSON.parse(init.body) }),
+    });
+    renderAt('/settings/roles');
+    const user = userEvent.setup();
+    const kids = await screen.findByRole('region', { name: 'Kids role' });
+    const name = within(kids).getByLabelText('Name of the Kids role');
+    await user.clear(name);
+    await user.type(name, 'Little ones{Enter}');
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'PATCH', '/api/roles/3')).toMatchObject({ name: 'Little ones' }));
+  });
+
+  it("doesn't ask about removing a role someone has: it says why it stays", async () => {
+    // Nobody had it when the page opened; two people have it by Remove.
+    let loads = 0;
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/roles': () => {
+        loads += 1;
+        return reply(200, { ...ROLES_REPLY, roles: [ROLES_REPLY.roles[1], { ...ROLES_REPLY.roles[2], profiles: loads > 1 ? 2 : 0 }] });
+      },
+      'DELETE /api/roles/3': () => reply(409, { detail: '2 users have the Kids role. Give them another role first.' }),
+    });
+    renderAt('/settings/roles');
+    const kids = await screen.findByRole('region', { name: 'Kids role' });
+    await userEvent.setup().click(within(kids).getByRole('button', { name: 'Remove the Kids role' }));
+    expect(await within(kids).findByRole('alert')).toHaveTextContent('2 users have the Kids role. Give them another role first.');
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    // Nothing is sent: if they move off before the server checks, it would go without asking.
+    expect(fetchMock.mock.calls.some(([u, i]) => u === '/api/roles/3' && i?.method === 'DELETE')).toBe(false);
+  });
+});
+
+describe("Where you're signed in", () => {
+  const prefs = { email: null, email_alerts: false, email_events: [], choices: [], email_ready: false };
+  const rows = [
+    { id: 7, kind: 'web', label: 'Firefox · Windows', signed_in_at: '2026-12-30T10:00:00+00:00', last_used_at: '2026-12-30T11:00:00+00:00', current: true },
+    { id: 8, kind: 'app', label: '', signed_in_at: '2026-12-29T09:00:00+00:00', last_used_at: '2026-12-30T08:00:00+00:00', current: false },
+  ];
+
+  it('lists each sign-in, signs one out, and signs out everywhere after asking', async () => {
+    let out = false;
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': () => reply(200, status(out ? null : kid)),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/account/alerts': prefs,
+      'GET /api/auth/sign-ins': { sign_ins: rows },
+      'DELETE /api/auth/sign-ins/8': { ok: true },
+      'POST /api/auth/logout-everywhere': () => {
+        out = true;
+        return reply(200, { ok: true });
+      },
+    });
+    renderAt('/account');
+    const user = userEvent.setup();
+    const list = await screen.findByRole('list', { name: "Where you're signed in" });
+    expect(within(list).getByText('Firefox · Windows')).toBeInTheDocument();
+    expect(within(list).getByText('This browser')).toBeInTheDocument();
+    // An app with no device name yet.
+    expect(within(list).getByText('The phone or TV app')).toBeInTheDocument();
+
+    await user.click(within(list).getByRole('button', { name: 'Sign out: The phone or TV app' }));
+    await waitFor(() => expect(within(list).queryByText('The phone or TV app')).not.toBeInTheDocument());
+    expect(fetchMock.mock.calls.some(([u, i]) => u === '/api/auth/sign-ins/8' && i?.method === 'DELETE')).toBe(true);
+    expect(screen.queryByRole('heading', { name: 'Sign in' })).not.toBeInTheDocument();
+    // Said out loud, and the place on the card kept.
+    expect(await screen.findByText('The phone or TV app is signed out.')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: "Where you're signed in" })).toHaveFocus();
+    // The list was fetched once, however often the page above drew.
+    expect(fetchMock.mock.calls.filter(([u, i]) => u === '/api/auth/sign-ins' && (i?.method || 'GET') === 'GET').length).toBe(1);
+
+    await user.click(screen.getByRole('button', { name: 'Sign out everywhere' }));
+    const sure = await screen.findByRole('alertdialog', { name: 'Sign out everywhere?' });
+    await user.click(within(sure).getByRole('button', { name: 'Sign out everywhere' }));
+    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([u, i]) => u === '/api/auth/logout-everywhere' && i?.method === 'POST')).toBe(true);
+  });
+
+  it('signing out this browser from the list signs you out here', async () => {
+    let out = false;
+    mockFetch({
+      'GET /api/auth/status': () => reply(200, status(out ? null : kid)),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/account/alerts': prefs,
+      'GET /api/auth/sign-ins': { sign_ins: rows },
+      'DELETE /api/auth/sign-ins/7': () => {
+        out = true;
+        return reply(200, { ok: true });
+      },
+    });
+    renderAt('/account');
+    const user = userEvent.setup();
+    const list = await screen.findByRole('list', { name: "Where you're signed in" });
+    await user.click(within(list).getByRole('button', { name: 'Sign out this browser' }));
+    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
+  });
+
+  it('goes to the sign-in page when signed out from another device meanwhile', async () => {
+    let out = false;
+    mockFetch({
+      'GET /api/auth/status': () => reply(200, status(out ? null : kid)),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/account/alerts': prefs,
+      'GET /api/auth/sign-ins': { sign_ins: rows },
+      'DELETE /api/auth/sign-ins/8': () => {
+        out = true;
+        return reply(401, { detail: 'Please sign in.' });
+      },
+    });
+    renderAt('/account');
+    const user = userEvent.setup();
+    const list = await screen.findByRole('list', { name: "Where you're signed in" });
+    await user.click(within(list).getByRole('button', { name: 'Sign out: The phone or TV app' }));
+    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
+  });
+
+  it('offers Try again when the list could not be loaded', async () => {
+    let asked = 0;
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/account/alerts': prefs,
+      'GET /api/auth/sign-ins': () => {
+        asked += 1;
+        return asked === 1 ? reply(500, { detail: 'Something went wrong.' }) : reply(200, { sign_ins: rows });
+      },
+    });
+    renderAt('/account');
+    const user = userEvent.setup();
+    expect(await screen.findByText('Something went wrong.')).toHaveAttribute('role', 'alert');
+    expect(screen.queryByRole('button', { name: 'Sign out everywhere' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('list', { name: "Where you're signed in" })).toBeInTheDocument();
+    expect(screen.queryByText('Something went wrong.')).not.toBeInTheDocument();
+  });
+
+  it('signed in by a reverse proxy: says so, and signs out everywhere else', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/account/alerts': prefs,
+      'GET /api/auth/sign-ins': { sign_ins: [], older_alerts: false, proxy: true },
+      'POST /api/auth/logout-everywhere': { ok: true, sign_out_url: null },
+    });
+    renderAt('/account');
+    const user = userEvent.setup();
+    expect(await screen.findByText('Nothing else is signed in to your account.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Sign out everywhere' }));
+    const sure = await screen.findByRole('alertdialog', { name: 'Sign out everywhere?' });
+    expect(sure).toHaveTextContent("Their alerts stop, this browser's too");
+    expect(sure).not.toHaveTextContent('this one too');
+    await user.click(within(sure).getByRole('button', { name: 'Sign out everywhere' }));
+    expect(await screen.findByText('Everywhere else is signed out.')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Sign in' })).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([u, i]) => u === '/api/auth/logout-everywhere' && i?.method === 'POST')).toBe(true);
+  });
+
+  it('signed in by a reverse proxy with a sign-out address: goes there', async () => {
+    const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
+    try {
+      mockFetch({
+        'GET /api/auth/status': status(kid),
+        'GET /api/alerts/count': { unread: 0 },
+        'GET /api/account/alerts': prefs,
+        'GET /api/auth/sign-ins': { sign_ins: [rows[1]], proxy: true },
+        'POST /api/auth/logout-everywhere': { ok: true, sign_out_url: 'https://auth.example.com/logout' },
+      });
+      renderAt('/account');
+      const user = userEvent.setup();
+      expect(await screen.findByText("This browser is signed in through your proxy, so it isn't on the list.")).toBeInTheDocument();
+      await user.click(await screen.findByRole('button', { name: 'Sign out everywhere' }));
+      const sure = await screen.findByRole('alertdialog', { name: 'Sign out everywhere?' });
+      await user.click(within(sure).getByRole('button', { name: 'Sign out everywhere' }));
+      await waitFor(() => expect(assign).toHaveBeenCalledWith('https://auth.example.com/logout'));
+    } finally {
+      assign.mockRestore();
+    }
+  });
+
+  it('says older alerts may not stop only while some belong to no sign-in', async () => {
+    for (const older of [true, false]) {
+      mockFetch({
+        'GET /api/auth/status': status(kid),
+        'GET /api/alerts/count': { unread: 0 },
+        'GET /api/account/alerts': prefs,
+        'GET /api/auth/sign-ins': { sign_ins: rows, older_alerts: older },
+      });
+      renderAt('/account');
+      await screen.findByRole('list', { name: "Where you're signed in" });
+      const note = screen.queryByText('Older alerts may not stop when you sign one out.');
+      if (older) expect(note).toBeInTheDocument();
+      else expect(note).not.toBeInTheDocument();
+      cleanup();
+    }
+  });
+
+  it('says so when a sign-in had already ended, and shows the list again', async () => {
+    let asked = 0;
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/account/alerts': prefs,
+      'GET /api/auth/sign-ins': () => {
+        asked += 1;
+        return reply(200, { sign_ins: asked === 1 ? rows : [rows[0]] });
+      },
+      'DELETE /api/auth/sign-ins/8': () => reply(404, { detail: 'That sign-in has already ended.' }),
+    });
+    renderAt('/account');
+    const user = userEvent.setup();
+    const list = await screen.findByRole('list', { name: "Where you're signed in" });
+    await user.click(within(list).getByRole('button', { name: 'Sign out: The phone or TV app' }));
+    expect(await screen.findByText('That sign-in has already ended.')).toHaveAttribute('role', 'alert');
+    await waitFor(() => expect(within(list).queryByText('The phone or TV app')).not.toBeInTheDocument());
+  });
+});
+
+describe('Sign in through your proxy', () => {
+  const PROXY = {
+    on: false, header: 'Remote-User', email_header: null, new_profiles: false, sign_out_url: null,
+    trusted_proxies: '172.18.0.5',
+    seen: { through_proxy: true, wildcard: false, name: 'boss', email: null },
+  };
+  const MEDIA_OFF = {
+    plex: { account: null, machine_id: null, server_name: null, signin: false, new_profiles: true, ready: false, connected: false, linked: 0 },
+    jellyfin: { url: null, server_id: null, server_name: null, signin: false, new_profiles: true, ready: false, api_key_set: false, linked: 0 },
+    emby: { url: null, server_id: null, server_name: null, signin: false, new_profiles: true, ready: false, api_key_set: false, linked: 0 },
+  };
+
+  it('shows what came through and turns it on', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/settings/media': MEDIA_OFF,
+      'GET /api/settings/proxy-sign-in': PROXY,
+      'PUT /api/settings/proxy-sign-in': (init) => reply(200, { ...PROXY, ...JSON.parse(init.body) }),
+    });
+    renderAt('/settings/sign-in');
+    const user = userEvent.setup();
+    const card = await screen.findByRole('region', { name: 'Sign in through your proxy' });
+    expect(await within(card).findByLabelText('What this page brought')).toHaveTextContent(
+      'This page came through a trusted proxy, and the header says boss.',
+    );
+    // The optional headers wait under Show advanced.
+    expect(within(card).queryByLabelText(/Sign-out address/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Show advanced' }));
+    await user.type(within(card).getByLabelText(/Sign-out address/), 'https://auth.example.com/logout');
+    await user.click(within(card).getByRole('checkbox', { name: 'Sign people in from the header' }));
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByRole('button', { name: 'No changes' })).toBeDisabled();
+    expect(bodyOf(fetchMock, 'PUT', '/api/settings/proxy-sign-in')).toEqual({
+      on: true, header: 'Remote-User', email_header: null, new_profiles: false,
+      sign_out_url: 'https://auth.example.com/logout',
+    });
+    // A saved one shows without Show advanced, and doesn't vanish while it's emptied.
+    await user.click(screen.getByRole('button', { name: 'Hide advanced' }));
+    const out = within(card).getByLabelText(/Sign-out address/);
+    expect(out).toHaveValue('https://auth.example.com/logout');
+    await user.clear(out);
+    expect(within(card).getByLabelText(/Sign-out address/)).toHaveValue('');
+  });
+
+  it('says when the page did not come through a trusted proxy', async () => {
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/settings/media': MEDIA_OFF,
+      'GET /api/settings/proxy-sign-in': { ...PROXY, seen: { through_proxy: false, wildcard: false, name: null, email: null } },
+    });
+    renderAt('/settings/sign-in');
+    expect(await screen.findByText(/didn’t come through a trusted proxy\. Trusted now: 172\.18\.0\.5/)).toBeInTheDocument();
+  });
+
+  it('tells someone the proxy signed in why they have no profile', async () => {
+    mockFetch({
+      'GET /api/auth/status': {
+        setup_needed: false, user: null, media_sign_in: [],
+        proxy_problem: 'Your sign-in name mom has no Requestarr account yet. Ask an admin, or sign in with a password.',
+      },
+    });
+    renderAt('/');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Your sign-in name mom has no Requestarr account yet.');
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+  });
+});
+
+describe('Signing in with Plex, Jellyfin and Emby', () => {
+  const limits = { movie: null, tv: null, book: null, game: null, comic: null };
+  const out = (extra = {}) => ({ setup_needed: false, user: null, media_sign_in: [], ...extra });
+  const BOTH = [{ kind: 'plex', name: 'Plex' }, { kind: 'jellyfin', name: 'Jellyfin' }];
+
+  beforeEach(async () => {
+    sessionStorage.clear();
+    const { nav } = await import('./plexSignIn.js');
+    nav.go = vi.fn();
+  });
+
+  it('signs in with a Jellyfin account', async () => {
+    let signedIn = false;
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': () => reply(200, signedIn ? status(kid) : out({ media_sign_in: BOTH })),
+      'POST /api/auth/media/jellyfin': () => {
+        signedIn = true;
+        return reply(200, { user: kid });
+      },
+    });
+    renderAt('/');
+    const user = userEvent.setup();
+    expect(await screen.findByRole('button', { name: 'Sign in with Plex' })).toBeInTheDocument();
+    await user.click(screen.getByRole('radio', { name: 'Jellyfin' }));
+    expect(screen.getByText(/passes them to Jellyfin and doesn’t keep them/)).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Jellyfin user name'), 'ann');
+    await user.type(screen.getByLabelText('Jellyfin password'), 'ann pw');
+    await user.click(screen.getByRole('button', { name: 'Sign in with Jellyfin' }));
+    await vi.waitFor(() =>
+      expect(bodyOf(fetchMock, 'POST', '/api/auth/media/jellyfin')).toEqual({ username: 'ann', password: 'ann pw' }),
+    );
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Sign in with Plex' })).not.toBeInTheDocument());
+  });
+
+  it('shows only the Requestarr form when no media server is on', async () => {
+    mockFetch({ 'GET /api/auth/status': out() });
+    renderAt('/');
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Sign in with Plex' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument();
+  });
+
+  it('goes to plex.tv and finishes the sign-in when it comes back', async () => {
+    const { nav } = await import('./plexSignIn.js');
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': out({ media_sign_in: BOTH }),
+      'POST /api/auth/plex/start': {
+        handle: 'h-1', code: 'longcode', url: 'https://app.plex.tv/auth#?clientID=c&code=longcode',
+      },
+    });
+    renderAt('/');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Sign in with Plex' }));
+    await vi.waitFor(() => expect(nav.go).toHaveBeenCalled());
+    expect(bodyOf(fetchMock, 'POST', '/api/auth/plex/start')).toEqual({ purpose: 'signin' });
+    const url = nav.go.mock.calls[0][0];
+    expect(url.startsWith('https://app.plex.tv/auth#?clientID=c&code=longcode&forwardUrl=')).toBe(true);
+    expect(JSON.parse(sessionStorage.getItem('requestarr-plex'))).toMatchObject({ handle: 'h-1', purpose: 'signin' });
+    cleanup();
+
+    // plex.tv sends the page back.
+    let signedIn = false;
+    const approved = later({ user: kid });
+    const back = mockFetch({
+      'GET /api/auth/status': () => reply(200, signedIn ? status(kid) : out({ media_sign_in: BOTH })),
+      'POST /api/auth/plex/check': approved.answer,
+    });
+    renderAt('/');
+    expect(await screen.findByText('Finishing your Plex sign-in…')).toBeInTheDocument();
+    await vi.waitFor(() => expect(bodyOf(back, 'POST', '/api/auth/plex/check')).toEqual({ handle: 'h-1' }));
+    signedIn = true;
+    await approved.give();
+    await waitFor(() => expect(screen.queryByText('Finishing your Plex sign-in…')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Sign in with Plex' })).not.toBeInTheDocument());
+    expect(sessionStorage.getItem('requestarr-plex')).toBeNull();
+  });
+
+  it('says why a Plex sign-in was turned away', async () => {
+    sessionStorage.setItem('requestarr-plex', JSON.stringify({ handle: 'h-2', purpose: 'signin', at: Date.now() }));
+    mockFetch({
+      'GET /api/auth/status': out({ media_sign_in: BOTH }),
+      'POST /api/auth/plex/check': () =>
+        reply(403, { detail: "Your Plex account can't use this Plex server. Ask its owner to share it with you." }),
+    });
+    renderAt('/');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Ask its owner to share it with you.');
+    expect(screen.getByRole('button', { name: 'Sign in with Plex' })).toBeInTheDocument();
+  });
+
+  it('links and unlinks accounts on My account, and a first password needs no current one', async () => {
+    const ann = { ...kid, has_password: false, limits };
+    let links = [{ kind: 'plex', service: 'Plex', name: 'AnnPlex' }];
+    const available = [{ kind: 'plex', name: 'Plex' }, { kind: 'jellyfin', name: 'Jellyfin' }];
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(ann),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/account/media': () => reply(200, { links, available }),
+      'POST /api/account/media/jellyfin': () => {
+        links = [...links, { kind: 'jellyfin', service: 'Jellyfin', name: 'Ann' }];
+        return reply(200, { links, available });
+      },
+      'DELETE /api/account/media/plex': () => {
+        links = links.filter((l) => l.kind !== 'plex');
+        return reply(200, { links, available });
+      },
+      'POST /api/auth/password': { user: { ...ann, has_password: true } },
+    });
+    renderAt('/account');
+    const user = userEvent.setup();
+    const card = await screen.findByRole('region', { name: 'Sign-in accounts' });
+    expect(await within(card).findByText('AnnPlex')).toBeInTheDocument();
+    expect(within(card).getByText(/You have no Requestarr password/)).toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: 'Link Plex' })).not.toBeInTheDocument();
+    await user.click(within(card).getByRole('button', { name: 'Link Jellyfin' }));
+    await user.type(within(card).getByLabelText('Jellyfin user name'), 'ann');
+    await user.type(within(card).getByLabelText('Jellyfin password'), 'ann pw');
+    await user.click(within(card).getByRole('button', { name: 'Link' }));
+    expect(await within(card).findByText('Your Jellyfin account is linked.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/account/media/jellyfin')).toEqual({ username: 'ann', password: 'ann pw' });
+    await user.click(within(card).getByRole('button', { name: 'Unlink Plex' }));
+    expect(await within(card).findByText('Your Plex account is unlinked.')).toBeInTheDocument();
+    expect(within(card).getByRole('button', { name: 'Link Plex' })).toBeInTheDocument();
+
+    expect(screen.getByRole('heading', { name: 'Choose a Requestarr password' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Current password')).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText('New password'), 'ann own pass 1');
+    await user.type(screen.getByLabelText('New password again'), 'ann own pass 1');
+    await user.click(screen.getByRole('button', { name: 'Choose password' }));
+    await vi.waitFor(() =>
+      expect(bodyOf(fetchMock, 'POST', '/api/auth/password')).toEqual({ current_password: '', new_password: 'ann own pass 1' }),
+    );
+  });
+
+  it('hides sign-in accounts when no media server is set up', async () => {
+    mockFetch({
+      'GET /api/auth/status': status({ ...kid, has_password: true, limits }),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/account/media': { links: [], available: [] },
+    });
+    renderAt('/account');
+    expect(await screen.findByRole('heading', { name: 'Change my password' })).toBeInTheDocument();
+    await act(async () => {});
+    expect(screen.queryByRole('region', { name: 'Sign-in accounts' })).not.toBeInTheDocument();
+  });
+
+  const MEDIA = {
+    plex: { account: null, machine_id: null, server_name: null, signin: false, new_profiles: true, ready: false, connected: false, linked: 0 },
+    jellyfin: { url: null, server_id: null, server_name: null, signin: false, new_profiles: true, ready: false, api_key_set: false, linked: 0 },
+    emby: { url: null, server_id: null, server_name: null, signin: false, new_profiles: true, ready: false, api_key_set: false, linked: 0 },
+  };
+
+  it('connects Plex from Settings', async () => {
+    const { nav } = await import('./plexSignIn.js');
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/settings/media': MEDIA,
+      'POST /api/auth/plex/start': { handle: 'h-3', code: 'c', url: 'https://app.plex.tv/auth#?clientID=c&code=c' },
+    });
+    renderAt('/settings/sign-in');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Connect Plex' }));
+    await vi.waitFor(() => expect(nav.go).toHaveBeenCalled());
+    expect(bodyOf(fetchMock, 'POST', '/api/auth/plex/start')).toEqual({ purpose: 'connect' });
+  });
+
+  it('picks the Plex server and imports its people', async () => {
+    const connected = { ...MEDIA, plex: { ...MEDIA.plex, account: 'BossPlex', connected: true, linked: 1 } };
+    let saved = connected;
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/settings/media': () => reply(200, saved),
+      'GET /api/settings/media/plex/servers': { servers: [{ id: 'srv', name: 'Home', owned: true }] },
+      'POST /api/settings/media/plex/test': { server_name: 'Home', url: null },
+      'PUT /api/settings/media/plex': () => {
+        saved = { ...connected, plex: { ...connected.plex, machine_id: 'srv', server_name: 'Home', signin: true, ready: true } };
+        return reply(200, saved);
+      },
+      'GET /api/settings/media/plex/accounts': {
+        accounts: [
+          { ref: '11', name: 'BossPlex', owner: true, linked_to: { id: 1, username: 'Boss' }, match: null },
+          { ref: '22', name: 'Friend', owner: false, linked_to: null, match: { id: 5, username: 'friend' } },
+          { ref: '33', name: 'Cousin Ray', owner: false, linked_to: null, match: null },
+        ],
+      },
+      'GET /api/users': [
+        { ...boss, media: [{ kind: 'plex', service: 'Plex', name: 'BossPlex' }] },
+        { ...kid, id: 5, username: 'friend', media: [] },
+      ],
+      'POST /api/settings/media/plex/import': { made: 1, linked: 1, skipped: 0 },
+    });
+    renderAt('/settings/sign-in');
+    const user = userEvent.setup();
+    const plex = await screen.findByRole('region', { name: 'Plex' });
+    expect(within(plex).getByText(/Connected as BossPlex/)).toBeInTheDocument();
+    await user.click(within(plex).getByRole('button', { name: 'Pick the Plex server' }));
+    const pick = screen.getByRole('dialog', { name: 'Pick the Plex server' });
+    expect(await within(pick).findByRole('option', { name: 'Home' })).toBeInTheDocument();
+    // Test checks the server picked (and an address, if one is typed).
+    await user.click(within(pick).getByRole('button', { name: 'Test' }));
+    expect(await within(pick).findByText('Found Home. Its address is found through plex.tv.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/settings/media/plex/test')).toEqual({ machine_id: 'srv', url: '' });
+    await user.click(within(pick).getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() =>
+      expect(bodyOf(fetchMock, 'PUT', '/api/settings/media/plex')).toEqual({ machine_id: 'srv', signin: true, new_profiles: true, url: '' }),
+    );
+    expect(await screen.findByText('Saved.')).toBeInTheDocument();
+    expect(within(plex).getByText('Home')).toBeInTheDocument();
+    expect(within(plex).getByText('Found through plex.tv')).toBeInTheDocument();
+    await user.click(await within(plex).findByRole('button', { name: 'Import people' }));
+    const people = await within(plex).findByRole('list', { name: 'Plex people' });
+    expect(within(people).getByText('Linked to Boss')).toBeInTheDocument();
+    expect(within(people).getByLabelText('User for Friend')).toHaveValue('5');
+    expect(within(people).getByLabelText('User for Cousin Ray')).toHaveValue('');
+    expect(within(people).getByLabelText('Import BossPlex')).toBeDisabled();
+    await user.click(within(plex).getByRole('button', { name: 'Import 2' }));
+    expect(await within(plex).findByText('Made 1 new user, linked 1.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/settings/media/plex/import')).toEqual({
+      accounts: [{ ref: '22', profile_id: 5 }, { ref: '33', profile_id: null }],
+    });
+  });
+
+  it('keeps Plex people in step', async () => {
+    const ready = {
+      ...MEDIA,
+      plex: {
+        ...MEDIA.plex, account: 'BossPlex', connected: true, linked: 2, machine_id: 'srv', server_name: 'Home', signin: true, ready: true,
+        sync: {
+          new: false, role_id: null, off: false, emails: false, skip: [],
+          last: { at: '2026-12-29T08:00:00+00:00', made: 0, turned_off: 0, back_on: 0, emails: 0, lost: 0, look_alike: ['Friend'], error: null },
+        },
+      },
+    };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/settings/media': ready,
+      'GET /api/settings/media/plex/servers': { servers: [{ id: 'srv', name: 'Home', owned: true }] },
+      'GET /api/roles': ROLES_REPLY,
+      'GET /api/settings/media/plex/accounts': {
+        accounts: [
+          { ref: '11', name: 'BossPlex', owner: true, linked_to: { id: 1, username: 'Boss' }, match: null },
+          { ref: '22', name: 'Friend', owner: false, linked_to: null, match: { id: 5, username: 'friend' } },
+          { ref: '33', name: 'Cousin Ray', owner: false, linked_to: null, match: null },
+        ],
+      },
+      'PUT /api/settings/media/plex/sync': () => reply(200, ready),
+      'POST /api/settings/media/plex/sync/run': () => reply(200, {
+        ...ready, result: { made: 1, turned_off: 1, back_on: 0, emails: 2, lost: 1, look_alike: [], error: null },
+      }),
+    });
+    renderAt('/settings/sign-in');
+    const user = userEvent.setup();
+    const plex = await screen.findByRole('region', { name: 'Plex' });
+    await user.click(await within(plex).findByRole('button', { name: 'Keep people in step' }));
+    const panel = await within(plex).findByRole('region', { name: 'Keep Plex people in step' });
+    expect(within(panel).getByText('These look like users you already have, so none was made: Friend. Link them with Import people.')).toBeInTheDocument();
+    await user.click(within(panel).getByLabelText('Make users for people new on Plex'));
+    await user.selectOptions(within(panel).getByRole('combobox', { name: /Role for new users/ }), await within(panel).findByRole('option', { name: 'Kids' }));
+    await user.click(within(panel).getByLabelText('Turn off the users who lose access to Plex. They come back on if access returns.'));
+    await user.click(within(panel).getByLabelText('Copy email addresses from Plex, for alert emails. An email someone typed themselves stays.'));
+    expect(within(panel).queryByLabelText('Leave out BossPlex')).not.toBeInTheDocument();
+    await user.click(await within(panel).findByLabelText('Leave out Cousin Ray'));
+    await user.click(within(panel).getByRole('button', { name: 'Save and run now' }));
+    expect(await within(panel).findByRole('status')).toHaveTextContent('1 new user, 1 turned off, 0 back on, 2 emails updated.');
+    expect(bodyOf(fetchMock, 'PUT', '/api/settings/media/plex/sync')).toEqual({
+      new: true, role_id: 3, off: true, emails: true, skip: [{ ref: '33', name: 'Cousin Ray' }],
+    });
+  });
+
+  it('shows whose Plex plays are read, and turns watch history off', async () => {
+    const card = {
+      on: true, plex: true, read_at: Date.now() / 1000 - 120, plays: 3, playing: 0,
+      unmatched: ['Stranger'], owner: { account: 'BossPlex', profile: 'Boss' },
+      profiles: [{ id: 2, name: 'kid', watched: 2 }, { id: 1, name: 'Boss', watched: 1 }],
+    };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/settings/media': MEDIA,
+      'GET /api/settings/watching': card,
+      'PUT /api/settings/watching': { ...card, on: false, profiles: [], unmatched: [] },
+    });
+    renderAt('/settings/sign-in');
+    const box = await screen.findByRole('region', { name: 'Watch history' });
+    expect(await within(box).findByText('2 minutes ago', { exact: false })).toBeInTheDocument();
+    expect(within(box).getByText('Boss', { selector: 'strong' })).toBeInTheDocument();
+    const list = within(box).getByRole('list', { name: 'Watched, by user' });
+    expect(within(list).getByText('2 movies and episodes')).toBeInTheDocument();
+    expect(within(list).getByText('1 movie or episode')).toBeInTheDocument();
+    expect(within(box).getByText(/Not linked to a user, so not read: Stranger/)).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(within(box).getByRole('checkbox', { name: /Read what people watch on Plex/ }));
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'PUT', '/api/settings/watching')).toEqual({ on: false }));
+    await vi.waitFor(() => expect(within(box).queryByRole('list')).not.toBeInTheDocument());
+  });
+
+  it('tests and saves Jellyfin without sending the saved key back', async () => {
+    const ready = {
+      ...MEDIA,
+      jellyfin: { ...MEDIA.jellyfin, url: 'http://jelly.test:8096', server_id: 'j', server_name: 'Jelly', signin: true, ready: true, api_key_set: true },
+    };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/settings/media': ready,
+      'POST /api/settings/media/jellyfin/test': { server_name: 'Jelly', version: '10.10.7', users: 3 },
+      'PUT /api/settings/media/jellyfin': { ...ready, links_removed: 0 },
+    });
+    renderAt('/settings/sign-in');
+    const user = userEvent.setup();
+    const card = await screen.findByRole('region', { name: 'Jellyfin' });
+    expect(within(card).getByText('http://jelly.test:8096')).toBeInTheDocument();
+    expect(within(card).getByText('Same as above')).toBeInTheDocument();
+    await user.click(within(card).getByRole('button', { name: 'Edit Jellyfin' }));
+    const editing = screen.getByRole('dialog', { name: 'Edit Jellyfin' });
+    expect(within(editing).getByLabelText('Address')).toHaveValue('http://jelly.test:8096');
+    expect(within(editing).getByLabelText('Address')).toHaveFocus();
+    expect(within(editing).getByLabelText('API key')).toHaveAttribute('placeholder', 'Saved. Paste a new one to change it.');
+    await user.click(within(editing).getByRole('button', { name: 'Test' }));
+    expect(await within(editing).findByText('Found Jelly (Jellyfin 10.10.7) with 3 people.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/settings/media/jellyfin/test')).toMatchObject({ url: 'http://jelly.test:8096', api_key: null });
+    await user.click(within(editing).getByLabelText('Make a user for anyone with a Jellyfin account the first time they sign in'));
+    await user.type(within(editing).getByLabelText('Address people open (optional)'), 'https://watch.example.org');
+    await user.click(within(editing).getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() =>
+      expect(bodyOf(fetchMock, 'PUT', '/api/settings/media/jellyfin')).toEqual({
+        url: 'http://jelly.test:8096', api_key: null, signin: true, new_profiles: false, play_url: 'https://watch.example.org',
+      }),
+    );
+    expect(await screen.findByText('Saved.')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('says what each media library holds, or what went wrong', async () => {
+    const read = Date.UTC(2026, 11, 27, 18, 5) / 1000;
+    const ready = {
+      ...MEDIA,
+      plex: { ...MEDIA.plex, account: 'BossPlex', connected: true, machine_id: 'srv', ready: true, found_url: 'http://10.0.0.5:32400', library: { movies: 1204, shows: 1, albums: 38, read_at: read, error: null } },
+      jellyfin: { ...MEDIA.jellyfin, url: 'http://jelly.test:8096', server_id: 'j', ready: true, api_key_set: true, library: { movies: null, shows: null, read_at: null, error: "Jellyfin didn't accept the saved API key." } },
+    };
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/settings/media': ready,
+      'GET /api/settings/media/plex/servers': { servers: [{ id: 'srv', name: 'Home', owned: true }] },
+    });
+    renderAt('/settings/sign-in');
+    const plex = await screen.findByRole('region', { name: 'Plex' });
+    expect(within(plex).getByText(/Library: 1,204 movies, 1 show and 38 albums, read/)).toBeInTheDocument();
+    expect(within(plex).getByText('Found through plex.tv (http://10.0.0.5:32400)')).toBeInTheDocument();
+    await userEvent.setup().click(within(plex).getByRole('button', { name: 'Edit Plex' }));
+    expect(within(screen.getByRole('dialog', { name: 'Edit Plex' })).getByText(/found http:\/\/10\.0\.0\.5:32400/)).toBeInTheDocument();
+    const jelly = screen.getByRole('region', { name: 'Jellyfin' });
+    expect(within(jelly).getByText(/Couldn’t read the Jellyfin library: Jellyfin didn't accept/)).toBeInTheDocument();
+  });
+
+  it('shows linked accounts on Profiles, and they need no first password', async () => {
+    const ray = {
+      id: 7, username: 'Cousin Ray', display_name: null, role: 'user', is_admin: false, can_manage: false,
+      is_active: true, must_change_password: false, has_password: false, auto_approve: false,
+      auto_approve_kinds: [], limits, media: [{ kind: 'plex', service: 'Plex', name: 'Cousin Ray' }],
+    };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/users': [{ ...boss, role: 'admin', is_active: true, has_password: true, limits, media: [] }, ray],
+      'GET /api/roles': ROLES_REPLY,
+      'DELETE /api/users/7/media/plex': { ...ray, media: [] },
+    });
+    renderAt('/users');
+    const row = await screen.findByRole('listitem', { name: 'Cousin Ray' });
+    expect(within(row).getByText(/Signs in with Plex as Cousin Ray/)).toBeInTheDocument();
+    expect(within(row).queryByText(/needs a first password/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/need a first password/)).not.toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(within(row).getByRole('button', { name: "Unlink Cousin Ray's Plex account" }));
+    await user.click(within(screen.getByRole('alertdialog', { name: "Unlink Cousin Ray's Plex account?" })).getByRole('button', { name: 'Unlink' }));
+    await vi.waitFor(() =>
+      expect(fetchMock.mock.calls.some(([u, i]) => u === '/api/users/7/media/plex' && i.method === 'DELETE')).toBe(true),
+    );
+  });
+});
+
+describe('Only what is set up', () => {
+  const dune = { kind: 'movie', title: 'Dune', year: 2021, tmdb_id: 438631, poster: null, overview: 'Spice.', state: 'none' };
+
+  it('searches only kinds whose app is connected, and offers only those filters', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['movie', 'book', 'comic'] },
+      'GET /api/searches': [],
+      'GET /api/search?kind=movie&q=dune&keep=false': [dune],
+      'GET /api/search?kind=book&q=dune&keep=false': [],
+      'GET /api/search?kind=comic&q=dune&keep=false': [],
+      'GET /api/search?kind=person&q=dune&keep=false': [],
+      'POST /api/searches': () => reply(204),
+    });
+    renderAt('/search');
+    const filters = await screen.findByRole('group', { name: 'What to search' });
+    expect(within(filters).getAllByRole('button').map((b) => b.textContent)).toEqual(['All', 'Movies', 'Books', 'Comics', 'People']);
+    expect(screen.getByLabelText('Search')).toHaveAttribute('placeholder', 'Search movies, books, comics and people');
+    await userEvent.setup().type(screen.getByLabelText('Search'), 'dune');
+    expect(await screen.findByText('Dune')).toBeInTheDocument();
+    const asked = fetchMock.mock.calls.map(([u]) => u).filter((u) => u.startsWith('/api/search?'));
+    expect(asked.some((u) => u.includes('kind=tv') || u.includes('kind=game'))).toBe(false);
+  });
+
+  it('leaves out People when neither movies nor TV are set up', async () => {
+    mockFetch({ 'GET /api/auth/status': { ...status(kid), kinds: ['game'] }, 'GET /api/searches': [] });
+    renderAt('/search');
+    const filters = await screen.findByRole('group', { name: 'What to search' });
+    expect(within(filters).getAllByRole('button').map((b) => b.textContent)).toEqual(['All', 'Games']);
+    expect(screen.getByLabelText('Search')).toHaveAttribute('placeholder', 'Find a game');
+  });
+
+  it('says when nothing is set up yet, on Search and Discover', async () => {
+    mockFetch({ 'GET /api/auth/status': { ...status(boss), kinds: [] }, 'GET /api/searches': [] });
+    renderAt('/search');
+    expect(await screen.findByText(/Nothing can be searched for or asked for yet. Connect Radarr/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Search')).not.toBeInTheDocument();
+    cleanup();
+    mockFetch({ 'GET /api/auth/status': { ...status(kid), kinds: [] } });
+    renderAt('/');
+    expect(await screen.findByText(/An admin connects the server's apps first/)).toBeInTheDocument();
+  });
+
+  it('shows only the Discover tabs whose app is connected', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['tv', 'game'] },
+      'GET /api/discover?kind=tv&row=trending': { ready: true, rows: [] },
+      'GET /api/discover?kind=tv&row=popular': { ready: true, rows: [] },
+    });
+    renderAt('/');
+    const tabs = await screen.findByRole('tablist', { name: 'What to discover' });
+    expect(within(tabs).getAllByRole('tab').map((t) => t.textContent)).toEqual(['TV']);
+    expect(within(tabs).getByRole('tab', { name: 'TV' })).toHaveAttribute('aria-selected', 'true');
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => u.startsWith('/api/discover?kind=tv'))).toBe(true));
+    expect(fetchMock.mock.calls.some(([u]) => u.includes('kind=movie'))).toBe(false);
+  });
+
+  it('shows the new kind as soon as an admin connects its app', async () => {
+    let kinds = [];
+    mockFetch({
+      'GET /api/auth/status': () => reply(200, { ...status(boss), kinds }),
+      'GET /api/settings/services': { arcadarr: { url: null, api_key_set: false, ready: false } },
+      'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
+      'PUT /api/settings/services/arcadarr': () => {
+        kinds = ['game'];
+        return reply(200, { url: 'http://arcadarr:8686', api_key_set: true, ready: true });
+      },
+    });
+    renderAt('/settings/connections');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Set up Arcadarr' }));
+    const setUp = screen.getByRole('dialog', { name: 'Set up Arcadarr' });
+    await user.type(within(setUp).getByLabelText('Arcadarr address'), 'http://arcadarr:8686');
+    await user.type(within(setUp).getByLabelText('Arcadarr API key'), 'k'.repeat(32));
+    await user.click(within(setUp).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(kinds).toEqual(['game']));
+    await user.click(screen.getAllByRole('link', { name: 'Search' })[0]);
+    const filters = await screen.findByRole('group', { name: 'What to search' });
+    expect(within(filters).getAllByRole('button').map((b) => b.textContent)).toEqual(['All', 'Games']);
+  });
+});
+
+describe('Search as you type', () => {
+  const dune = { kind: 'movie', title: 'Dune', year: 2021, tmdb_id: 438631, poster: null, overview: 'Spice.', state: 'none' };
+  const prophecy = {
+    kind: 'tv', title: 'Dune: Prophecy', year: 2024, tvdb_id: 9, poster: null, state: 'none', seasons: [{ number: 1, state: 'none' }],
+  };
+  const live = (kind, q = 'dune') => `GET /api/search?kind=${kind}&q=${q}&keep=false`;
+  const searched = (fetchMock) => fetchMock.mock.calls.filter(([u]) => u.startsWith('/api/search?')).length;
+  const LONG = { timeout: 3000 };
+
+  it('shows every kind in labelled rows as you type, and filters them without searching again', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      [live('movie')]: [dune],
+      [live('tv')]: [prophecy],
+      [live('book')]: [],
+      [live('game')]: () => reply(503, { detail: "Games can't be requested yet: an admin connects Arcadarr on the Settings page." }),
+      [live('comic')]: () => reply(502, { detail: "Bindarr isn't answering." }),
+      [live('music')]: [],
+      [live('manga')]: [],
+      [live('person')]: [],
+      'POST /api/searches': () => reply(204),
+    });
+    renderAt('/search');
+    const user = userEvent.setup();
+    expect(await screen.findByRole('button', { name: 'All' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('Search')).toHaveAttribute('placeholder', 'Search movies, TV, books, games, comics, music, manga and people');
+    await user.type(screen.getByLabelText('Search'), 'dune');
+    // At once: a row of grey cards for each kind, before typing has even paused.
+    expect(screen.getAllByTestId('searching')).toHaveLength(8);
+    expect(screen.getByRole('button', { name: 'Searching…' })).toBeInTheDocument();
+    // No Search press: the rows fill in on their own.
+    const movies = await screen.findByRole('region', { name: 'Movies' }, LONG);
+    expect(await within(movies).findByText('Dune', {}, LONG)).toBeInTheDocument();
+    expect(within(movies).getByRole('heading', { name: /Movies/ })).toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: 'TV' })).getByText('Dune: Prophecy')).toBeInTheDocument();
+    await screen.findByText('2 results', {}, LONG);
+    // A source that failed says so in its own row; empty and unset ones don't show.
+    expect(within(screen.getByRole('region', { name: 'Comics' })).getByText("Couldn't search comics right now: Bindarr isn't answering.")).toBeInTheDocument();
+    for (const name of ['Books', 'Games', 'Music', 'Manga', 'People']) expect(screen.queryByRole('region', { name })).toBeNull();
+    expect(searched(fetchMock)).toBe(8);
+    // Settled words go into recent searches as one "All" search.
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'POST', '/api/searches')).toEqual({ kind: 'all', q: 'dune', platform: null, found: 2 }), LONG);
+
+    // A filter after the search narrows what's there, without searching again.
+    await user.click(screen.getByRole('button', { name: 'Movies' }));
+    expect(screen.getByRole('button', { name: 'Movies' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Movies' })).toHaveTextContent(/^Movies$/);
+    expect(screen.getByRole('button', { name: 'Movies' }).querySelector('svg')).not.toBeNull(); // the tick
+    expect(screen.getByRole('button', { name: 'All' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText('Dune')).toBeInTheDocument();
+    expect(screen.queryByText('Dune: Prophecy')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'TV' }));
+    expect(screen.getByText('Dune: Prophecy')).toBeInTheDocument();
+    expect(screen.getByLabelText('Search')).toHaveAttribute('placeholder', 'Search movies and TV');
+    // All again: every row is back.
+    await user.click(screen.getByRole('button', { name: 'All' }));
+    expect(screen.getByRole('button', { name: 'Movies' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText("Couldn't search comics right now: Bindarr isn't answering.")).toBeInTheDocument();
+    expect(searched(fetchMock)).toBe(8);
+  });
+
+  it('only shows the newest words, and asks for a filter picked before typing', async () => {
+    const old = later([{ ...dune, title: 'Dun Answer' }]);
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      [live('book', 'du')]: old.answer,
+      [live('book')]: [],
+      'GET /api/search/series?q=du': { results: [], limit: 50 },
+      'GET /api/search/series?q=dune': { results: [], limit: 50 },
+    });
+    renderAt('/search');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Books' }));
+    expect(screen.getByLabelText('Search')).toHaveAttribute('placeholder', 'Find a book or author');
+    await user.type(screen.getByLabelText('Search'), 'du');
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([u]) => u === '/api/search?kind=book&q=du&keep=false')).toBe(true), LONG);
+    const first = fetchMock.mock.calls.find(([u]) => u === '/api/search?kind=book&q=du&keep=false')[1];
+    await user.type(screen.getByLabelText('Search'), 'ne');
+    expect(await screen.findByText('Nothing found for “dune”', {}, LONG)).toBeInTheDocument();
+    // The "du" search was stopped, and its late answer never shows.
+    expect(first.signal.aborted).toBe(true);
+    await old.give();
+    expect(screen.queryByText('Dun Answer')).toBeNull();
+    // Only books were searched.
+    expect(fetchMock.mock.calls.filter(([u]) => u.startsWith('/api/search?')).map(([u]) => u)).toEqual([
+      '/api/search?kind=book&q=du&keep=false', '/api/search?kind=book&q=dune&keep=false',
+    ]);
+  });
+});
+
+describe('Status badges', () => {
+  beforeEach(() => window.localStorage.removeItem('requestarr.myRequests'));
+
+  it('shows where each request is on My requests and follows it while the page is open', async () => {
+    const downloading = {
+      ...pendingReq, id: 7, status: 'downloading',
+      badge: { stage: 'downloading', percent: 62, left: 1080, episode: null, release: null, note: null },
+    };
+    const declined = { ...pendingReq, id: 8, title: 'Alien', year: 1979, status: 'declined', decline_reason: 'Not this one', badge: { stage: 'declined' } };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      [MINE]: minePage([downloading, declined]),
+      'GET /api/live?ids=7&since=-1&wait=0': { version: 3, requests: { 7: { status: 'downloading', badge: downloading.badge } } },
+      'GET /api/live?ids=7&since=3&wait=25': () => reply(200, { version: 4, requests: { 7: { status: 'available', badge: { stage: 'available' } } } }),
+      'GET /api/live?ids=7&since=4&wait=25': () => new Promise(() => {}),
+    });
+    renderAt('/requests');
+    const row = (name) => within(screen.getByText(name).closest('li'));
+    expect(await screen.findByText('The Matrix (1999)')).toBeInTheDocument();
+    expect(row('Alien (1979)').getByText('Declined')).toBeInTheDocument();
+    expect(row('Alien (1979)').getByText(/Not this one/)).toBeInTheDocument();
+    // Only the one that can still move is followed.
+    await waitFor(() => expect(row('The Matrix (1999)').getByText('Available')).toBeInTheDocument());
+    expect(fetchMock.mock.calls.filter(([u]) => u.startsWith('/api/live')).map(([u]) => u)).toEqual([
+      '/api/live?ids=7&since=-1&wait=0', '/api/live?ids=7&since=3&wait=25', '/api/live?ids=7&since=4&wait=25',
+    ]);
+    expect(row('The Matrix (1999)').queryByRole('progressbar')).toBeNull();
+  });
+
+  it('draws a download with its bar, percent and time left', async () => {
+    const downloading = { ...pendingReq, id: 7, status: 'downloading', badge: { stage: 'downloading', percent: 62, left: 1080 } };
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      [MINE]: minePage([downloading]),
+      'GET /api/live?ids=7&since=-1&wait=0': () => new Promise(() => {}),
+    });
+    renderAt('/requests');
+    const bar = await screen.findByRole('progressbar', { name: 'Download progress' });
+    expect(bar).toHaveAttribute('aria-valuenow', '62');
+    expect(screen.getByText('62%')).toBeInTheDocument();
+    expect(screen.getByText('18 min left')).toBeInTheDocument();
+    expect(screen.getByText('Downloading')).toBeInTheDocument();
+  });
+
+  it('puts the badge on search cards and a report link on one that needs attention', async () => {
+    const asked = { ...matrix, state: 'requested', request_ids: [7], badge: { stage: 'searching' } };
+    const stuck = { ...pendingReq, id: 9, status: 'failed', error: "Radarr didn't answer.", badge: { stage: 'attention' } };
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/search?kind=movie&q=matrix': [asked],
+      'GET /api/live?ids=7&since=-1&wait=0': () => new Promise(() => {}),
+      [MINE]: minePage([stuck]),
+      'GET /api/live?ids=9&since=-1&wait=0': () => new Promise(() => {}),
+    });
+    renderAt('/search');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Movies' }));
+    await user.type(screen.getByLabelText('Search'), 'matrix');
+    await searchNow(user);
+    expect(await screen.findByText('Searching')).toBeInTheDocument();
+    // The grey box no longer repeats it.
+    expect(screen.getByText('Requested')).toBeInTheDocument();
+    cleanup();
+    renderAt('/requests');
+    expect(await screen.findByText('Needs attention')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Report a problem' })).toBeInTheDocument();
+  });
+
+  it('links what is there to where it plays, and adds the link when it arrives', async () => {
+    const plex = { on: 'plex', name: 'Plex', verb: 'play', url: 'https://app.plex.tv/desktop/#!/server/s/details?key=%2Flibrary%2Fmetadata%2F101' };
+    const there = { ...pendingReq, id: 7, status: 'available', badge: { stage: 'available' }, play: plex };
+    const coming = { ...pendingReq, id: 8, title: 'Alien', year: 1979, status: 'downloading', badge: { stage: 'downloading', percent: 99, left: 5 }, play: null };
+    const book = {
+      ...pendingReq, id: 9, kind: 'book', title: 'Hyperion', year: 1989, status: 'available', badge: { stage: 'available' },
+      play: { on: 'bookend', name: 'Bookend', verb: 'listen', url: 'https://books.example.org/search?q=Hyperion' },
+    };
+    const sneaky = { ...pendingReq, id: 10, title: 'Bad link', year: 2000, status: 'available', badge: { stage: 'available' }, play: { ...plex, url: 'javascript:alert(1)' } };
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      [MINE]: minePage([there, coming, book, sneaky]),
+      'GET /api/live?ids=8&since=-1&wait=0': { version: 1, requests: { 8: { status: 'available', badge: { stage: 'available' }, play: { ...plex, url: 'https://app.plex.tv/alien' } } } },
+      'GET /api/live?ids=8&since=1&wait=25': () => new Promise(() => {}),
+    });
+    renderAt('/requests');
+    const link = await screen.findByRole('link', { name: 'Play on Plex: The Matrix' });
+    expect(link).toHaveAttribute('href', plex.url);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(screen.getByRole('link', { name: 'Listen in Bookend: Hyperion' })).toHaveAttribute('href', 'https://books.example.org/search?q=Hyperion');
+    expect(await screen.findByRole('link', { name: 'Play on Plex: Alien' })).toHaveAttribute('href', 'https://app.plex.tv/alien');
+    expect(screen.queryByRole('link', { name: /Bad link/ })).toBeNull();
+  });
+});
+
+describe('Links settings', () => {
+  it('saves where Bookend and Arcadarr open', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/settings/services': {},
+      'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
+      'GET /api/settings/links': { arcadarr: '', bookend: '', arcadarr_default: 'http://arcadarr.test:5055' },
+      'PUT /api/settings/links': { arcadarr: '', bookend: 'https://books.example.org', arcadarr_default: 'http://arcadarr.test:5055' },
+    });
+    renderAt('/settings/connections');
+    const user = userEvent.setup();
+    const bookend = await screen.findByLabelText('Bookend');
+    expect(screen.getByLabelText('Arcadarr')).toHaveAttribute('placeholder', 'http://arcadarr.test:5055');
+    await user.type(bookend, 'https://books.example.org/');
+    // Enter in a box saves the page, like Save changes.
+    await user.keyboard('{Enter}');
+    expect(await screen.findByText('Saved.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'PUT', '/api/settings/links')).toEqual({ arcadarr: '', bookend: 'https://books.example.org/' });
+    expect(bookend).toHaveValue('https://books.example.org');
+  });
+});
+
+describe('Get a better copy', () => {
+  const reasons = [
+    { type: 'quality', label: 'Bad quality', note_needed: false },
+    { type: 'audio', label: 'Wrong language', note_needed: false },
+    { type: 'subtitles', label: 'Missing or wrong subtitles', note_needed: false },
+    { type: 'wrong', label: 'Wrong file', note_needed: false },
+    { type: 'other', label: 'Something else', note_needed: true },
+  ];
+  const choices = { reasons, per_day: 3, used: 0, left: 3, next_at: null };
+  const reloaded = {
+    kind: 'movie', title: 'The Matrix Reloaded', year: 2003, tmdb_id: 604, state: 'available', genres: [], cast: [], crew: [],
+    rating: null, overview: null, poster: null,
+  };
+
+  it('asks for a better copy of a movie from its page', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/title/movie/604': reloaded,
+      'GET /api/requests/better': choices,
+      'POST /api/requests/better': () => reply(201, { id: 12, title: 'The Matrix Reloaded', status: 'pending' }),
+    });
+    renderAt('/title/movie/604');
+    const user = userEvent.setup();
+    await fromMenu(user, 'The Matrix Reloaded', 'Get a better copy');
+    await user.click(await screen.findByLabelText('Something else'));
+    await user.click(screen.getByRole('button', { name: 'Ask for a better copy' }));
+    expect(screen.getByRole('alert')).toHaveTextContent("Say a few words about what's wrong.");
+    await user.click(screen.getByLabelText('Wrong language'));
+    await user.type(screen.getByLabelText(/Anything else/), 'It is in German');
+    await user.click(screen.getByRole('button', { name: 'Ask for a better copy' }));
+    expect(await screen.findByText('Asked for a better copy of The Matrix Reloaded. An admin will look at it.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/requests/better')).toEqual({
+      kind: 'movie', reason: 'audio', note: 'It is in German', tmdb_id: 604,
+    });
+  });
+
+  it('picks the episodes of a season, only ones on the server', async () => {
+    const show = {
+      kind: 'tv', title: 'Breaking Bad', tmdb_id: 1396, tvdb_id: 81189, state: 'available', genres: [], cast: [], crew: [],
+      rating: null, seasons: [{ season_number: 1, state: 'available' }], overview: null, poster: null,
+    };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/title/tv/1396': show,
+      'GET /api/requests/better': choices,
+      'GET /api/problems/episodes?tvdb_id=81189': [
+        { season: 1, episodes: [{ episode: 1, title: 'Pilot', has_file: true }, { episode: 2, title: 'Cat', has_file: false }] },
+        { season: 2, episodes: [{ episode: 1, title: 'Seven Thirty-Seven', has_file: true }, { episode: 2, title: 'Grilled', has_file: true }] },
+        { season: 3, episodes: [{ episode: 1, title: 'No Mas', has_file: false }] },
+      ],
+      'POST /api/requests/better': () => reply(201, { id: 13, title: 'Breaking Bad', status: 'approved' }),
+    });
+    renderAt('/title/tv/1396');
+    const user = userEvent.setup();
+    await fromMenu(user, 'Breaking Bad', 'Get a better copy');
+    const season = await screen.findByLabelText('Season');
+    expect(within(season).getAllByRole('option').map((o) => o.textContent)).toEqual(['Season 1', 'Season 2']);
+    expect(season).toHaveValue('2');
+    await user.click(screen.getByLabelText('Bad quality'));
+    await user.click(screen.getByLabelText('2. Grilled'));
+    await user.click(screen.getByRole('button', { name: 'Ask for a better copy' }));
+    expect(await screen.findByText('Looking for a better copy of Breaking Bad now.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/requests/better')).toEqual({
+      kind: 'tv', reason: 'quality', note: null, tvdb_id: 81189, season: 2, episodes: [2],
+    });
+    // A season with one episode not there only offers the one that is.
+    await fromMenu(user, 'Breaking Bad', 'Get a better copy');
+    await user.selectOptions(await screen.findByLabelText('Season'), '1');
+    expect(screen.getByLabelText('1. Pilot')).toBeInTheDocument();
+    expect(screen.queryByLabelText('2. Cat')).not.toBeInTheDocument();
+  });
+
+  it('says when the day’s better copies are used up', async () => {
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/title/movie/604': reloaded,
+      'GET /api/requests/better': { ...choices, used: 3, left: 0 },
+    });
+    renderAt('/title/movie/604');
+    const user = userEvent.setup();
+    await fromMenu(user, 'The Matrix Reloaded', 'Get a better copy');
+    expect(await screen.findByText("You've asked for your 3 better copies for today.")).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Ask for a better copy' })).toBeDisabled();
+  });
+
+  it('shows better copies and single episodes on My requests, and offers one for what is there', async () => {
+    const redo = {
+      ...pendingReq, id: 21, kind: 'tv', title: 'Breaking Bad', tvdb_id: 81189, seasons: [2], status: 'pending',
+      episodes: [{ season: 2, episodes: [3, 5] }], redo: { type: 'audio', label: 'Wrong language', note: 'German' },
+      badge: { stage: 'pending' },
+    };
+    const there = { ...pendingReq, id: 22, title: 'The Matrix Reloaded', tmdb_id: 604, status: 'available', badge: { stage: 'available' } };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      [MINE]: minePage([redo, there]),
+      'GET /api/live?ids=21&since=-1&wait=0': () => new Promise(() => {}),
+      'GET /api/requests/better': choices,
+      'POST /api/requests/better': () => reply(201, { id: 23, title: 'The Matrix Reloaded', status: 'pending' }),
+    });
+    renderAt('/requests');
+    const user = userEvent.setup();
+    expect(await screen.findByText('Breaking Bad, S2: E3, E5')).toBeInTheDocument();
+    expect(screen.getByText('Wrong language: German')).toBeInTheDocument();
+    // A better copy can't have another asked for, or a report of its own.
+    expect(screen.getAllByRole('button', { name: /^Get a better copy of/ })).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: 'Get a better copy of The Matrix Reloaded' }));
+    await user.click(await screen.findByLabelText('Bad quality'));
+    await user.click(screen.getByRole('button', { name: 'Ask for a better copy' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Asked for a better copy of The Matrix Reloaded.');
+    expect(bodyOf(fetchMock, 'POST', '/api/requests/better')).toEqual({ kind: 'movie', reason: 'quality', note: null, tmdb_id: 604 });
+  });
+
+  it('sets how many better copies a day on Settings', async () => {
+    const none = { url: null, api_key_set: false, ready: false };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/settings/services': { bindarr: none },
+      'GET /api/settings/limits': { days: 7, defaults: { movie: null, tv: null, book: null, game: null }, better_per_day: 3 },
+      'PUT /api/settings/limits': () => reply(200, { days: 7, defaults: { movie: null, tv: null, book: null, game: null }, better_per_day: 1 }),
+      'GET /api/settings/tmdb': { key_set: true },
+      'GET /api/settings/tracking': { minutes: 5, hooks: {}, last: {} },
+      'GET /api/settings/alerts': ALERT_SETTINGS,
+      'GET /api/settings/ombi': { url: null, api_key_set: false },
+      'GET /api/settings/apps': [],
+    });
+    renderAt('/settings/requests');
+    const user = userEvent.setup();
+    const box = await screen.findByLabelText('Better copies a day');
+    expect(box).toHaveValue('3');
+    await user.clear(box);
+    await user.type(box, '1');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText('Saved.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'PUT', '/api/settings/limits').better_per_day).toBe(1);
+  });
+});
+
+describe('Episode requests', () => {
+  const show = {
+    kind: 'tv', tmdb_id: 1396, tvdb_id: 81189, title: 'Breaking Bad', original_title: null, year: 2008, last_year: 2013,
+    tagline: null, overview: null, poster: null, backdrop: null, genres: [], rating: null, votes: 0, trailer: null,
+    imdb_id: null, runtime: null, certification: null, season_count: 2, episode_count: 20, requestable: true,
+    state: 'partial', mine: false, joinable: false, cast: [], crew: [],
+    seasons: [
+      { number: 1, name: 'Season 1', state: 'partial', complete: false, mine: false, joinable: false },
+      { number: 2, name: 'Season 2', state: 'none', complete: false, mine: false, joinable: false },
+    ],
+  };
+  const ep = (episode, title, stage, extra = {}) => ({
+    episode, title, air_date: '2008-01-20', badge: { stage }, has_file: stage === 'available', free: false,
+    mine: false, joinable: false, ...extra,
+  });
+  const seasonOne = {
+    season: 1, in_library: true, missing: 1,
+    episodes: [
+      ep(1, 'Pilot', 'available'),
+      ep(2, "Cat's in the Bag", 'missing', { free: true }),
+      ep(3, 'And the Bag', 'searching', { joinable: true }),
+      ep(4, 'Cancer Man', 'unreleased', { free: true, air_date: '2099-01-01', badge: { stage: 'unreleased', release: '2099-01-01' } }),
+    ],
+  };
+  const SEASON_1 = 'GET /api/title/tvdb/81189/season/1?tmdb_id=1396';
+  const asked = (body) => reply(201, { id: 30, kind: 'tv', title: 'Breaking Bad', status: 'pending', ...body });
+
+  it("shows a season's episodes with their own badges and asks for the ticked ones", async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/title/tv/1396': show,
+      [SEASON_1]: seasonOne,
+      'POST /api/requests': () => asked(),
+    });
+    renderAt('/title/tv/1396');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Season 1 episodes' }));
+    const list = await screen.findByRole('list', { name: 'Season 1 episodes' });
+    const rows = within(list).getAllByRole('listitem');
+    expect(rows.map((r) => r.textContent)).toEqual([
+      expect.stringContaining('PilotJan 20, 2008Available'),
+      expect.stringContaining("Cat's in the BagJan 20, 2008Missing"),
+      expect.stringContaining('And the BagJan 20, 2008Searching'),
+      expect.stringContaining('Cancer ManJan 1, 2099Not released yet'),
+    ]);
+    expect(screen.getByLabelText('Episode 1: Pilot')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Missing this season (1)' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Request episodes' })).toBeDisabled();
+
+    await user.click(screen.getByLabelText("Episode 2: Cat's in the Bag"));
+    await user.click(screen.getByLabelText('Episode 4: Cancer Man'));
+    await user.click(screen.getByRole('button', { name: 'Request 2 episodes' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Breaking Bad is requested and waits for approval.');
+    expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({ kind: 'tv', tvdb_id: 81189, episodes: { 1: [2, 4] } });
+  });
+
+  it("ticking only an episode someone asked for says Notify me", async () => {
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/title/tv/1396': show,
+      [SEASON_1]: seasonOne,
+    });
+    renderAt('/title/tv/1396');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Season 1 episodes' }));
+    await user.click(await screen.findByLabelText('Episode 3: And the Bag'));
+    expect(screen.getByRole('button', { name: 'Notify me' })).toBeEnabled();
+  });
+
+  it('asks for the missing episodes of a season, or of the whole show', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/title/tv/1396': show,
+      [SEASON_1]: seasonOne,
+      'POST /api/requests': () => asked({ status: 'approved' }),
+    });
+    renderAt('/title/tv/1396');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'All missing episodes' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Breaking Bad is requested and on its way.');
+    expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({ kind: 'tv', tvdb_id: 81189, missing: 'all' });
+
+    await user.click(screen.getByRole('button', { name: 'Season 1 episodes' }));
+    await user.click(await screen.findByRole('button', { name: 'Missing this season (1)' }));
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([u, i]) => u === '/api/requests' && i?.method === 'POST')).toHaveLength(2));
+    const second = fetchMock.mock.calls.filter(([u, i]) => u === '/api/requests' && i?.method === 'POST')[1];
+    expect(JSON.parse(second[1].body)).toEqual({ kind: 'tv', tvdb_id: 81189, missing: 1 });
+  });
+
+  it('says which episodes a request is for, and lets them be changed while it waits', async () => {
+    const picked = {
+      id: 31, kind: 'tv', title: 'Breaking Bad', year: 2008, status: 'pending', user: 'kid', seasons: [2], error: null,
+      editable: true, episodes: [{ season: 2, episodes: [3, 5] }], episodes_missing: false,
+    };
+    const missing = {
+      ...picked, id: 32, seasons: [1], episodes: [{ season: 1, episodes: [4, 5, 6, 7] }], episodes_missing: true,
+      editable: false,
+    };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      [MINE]: minePage([picked, missing]),
+      'GET /api/requests/31/edit': {
+        id: 31, kind: 'tv', title: 'Breaking Bad', seasons: null, quality_profile_id: null, root_folder: null,
+        episodes: [{
+          season: 2,
+          episodes: [
+            { episode: 1, title: 'Seven Thirty-Seven', chosen: false, free: false, has_file: true },
+            { episode: 3, title: 'Bit by a Dead Bee', chosen: true, free: true, has_file: false },
+            { episode: 4, title: 'Down', chosen: false, free: false, has_file: false },
+            { episode: 5, title: 'Breakage', chosen: true, free: true, has_file: false },
+          ],
+        }],
+      },
+      'PATCH /api/requests/31': () => reply(200, picked),
+    });
+    renderAt('/requests');
+    const user = userEvent.setup();
+    expect(await screen.findByText('Breaking Bad, S2: E3, E5')).toBeInTheDocument();
+    expect(screen.getByText('Breaking Bad, S1: 4 missing episodes')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Change the episodes of Breaking Bad' }));
+    const form = await screen.findByRole('form', { name: 'Change Breaking Bad' });
+    expect(within(form).getByLabelText(/1\. Seven Thirty-Seven/)).toBeDisabled();
+    expect(within(form).getByText('(on the server)')).toBeInTheDocument();
+    expect(within(form).getByText('(asked for)')).toBeInTheDocument();
+    await user.click(within(form).getByLabelText(/5\. Breakage/));
+    await user.click(within(form).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Changed Breaking Bad.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'PATCH', '/api/requests/31')).toEqual({ episodes: { 2: [3] } });
+  });
+});
+
+describe('No longer needed', () => {
+  const asked = 'Thanks. It’s on the admins’ list, and nothing is removed until one of them says so.';
+  const onServer = {
+    kind: 'movie', title: 'The Matrix', year: 1999, tmdb_id: 603, state: 'available', genres: [], cast: [], crew: [],
+    rating: null, overview: null, poster: null, free_up: { can: true, mine: null },
+  };
+
+  it('says a movie on the server is no longer needed, and takes it back', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/title/movie/603': onServer,
+      'POST /api/free-ups': () => reply(201, { id: 4, label: 'The Matrix (1999)' }),
+      'DELETE /api/free-ups/4/mine': () => reply(204, null),
+    });
+    renderAt('/title/movie/603');
+    const user = userEvent.setup();
+    await fromMenu(user, 'The Matrix', 'No longer needed');
+    expect(await screen.findByText(asked)).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/free-ups')).toEqual({ kind: 'movie', tmdb_id: 603, season: null });
+    await fromMenu(user, 'The Matrix', 'Still needed? Undo');
+    expect(await screen.findByText('Taken back: it stays.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'More for The Matrix' }));
+    expect(screen.getByRole('menuitem', { name: 'No longer needed' })).toBeInTheDocument();
+  });
+
+  it('has no button for what is not on the server', async () => {
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/title/movie/603': { ...onServer, state: 'none', free_up: { can: false, mine: null } },
+    });
+    renderAt('/title/movie/603');
+    expect(await screen.findByRole('heading', { level: 1, name: 'The Matrix' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /no longer needed/ })).not.toBeInTheDocument();
+    // Nothing else for the "…" menu either: no menu.
+    expect(screen.queryByRole('button', { name: 'More for The Matrix' })).not.toBeInTheDocument();
+  });
+
+  it('picks one season of a show', async () => {
+    const show = {
+      kind: 'tv', title: 'Breaking Bad', year: 2008, tmdb_id: 1396, tvdb_id: 81189, state: 'partial', genres: [],
+      cast: [], crew: [], rating: null, overview: null, poster: null, free_up: { can: true, mine: null },
+      seasons: [
+        { number: 1, name: 'Season 1', state: 'available', complete: true, mine: false, joinable: false, free_up: { can: true, mine: null } },
+        { number: 2, name: 'Season 2', state: 'none', complete: false, mine: false, joinable: false, free_up: { can: false, mine: null } },
+      ],
+    };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/title/tv/1396': show,
+      'POST /api/free-ups': () => reply(201, { id: 7, label: 'Breaking Bad (2008), Season 1' }),
+    });
+    renderAt('/title/tv/1396');
+    const user = userEvent.setup();
+    await fromMenu(user, 'Breaking Bad', 'No longer needed…');
+    const list = screen.getByRole('list', { name: 'What of Breaking Bad is no longer needed' });
+    expect(within(list).queryByText('Season 2')).not.toBeInTheDocument();
+    await user.click(within(list).getByRole('button', { name: 'Breaking Bad season 1 is no longer needed' }));
+    expect(await screen.findByText(asked)).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/free-ups')).toEqual({ kind: 'tv', tvdb_id: 81189, season: 1 });
+    expect(within(list).getByRole('button', { name: 'Undo no longer needed for Breaking Bad season 1' })).toBeInTheDocument();
+    // Hide puts it away, and focus goes back to "…".
+    await user.click(screen.getByRole('button', { name: 'Hide' }));
+    expect(screen.queryByRole('list', { name: 'What of Breaking Bad is no longer needed' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'More for Breaking Bad' })).toHaveFocus();
+  });
+
+  it('is on My requests for what is ready, and shows Freed up', async () => {
+    window.localStorage.removeItem('requestarr.myRequests');
+    let mine = null;
+    const ready = { ...pendingReq, id: 8, status: 'available', tmdb_id: 603 };
+    const freed = { ...pendingReq, id: 9, title: 'Alien', year: 1979, status: 'freed', free_up: null };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      [MINE]: () => reply(200, minePage([{ ...ready, free_up: { can: true, mine } }, freed])),
+      'POST /api/free-ups': () => {
+        mine = 4;
+        return reply(201, { id: 4, label: 'The Matrix (1999)' });
+      },
+    });
+    renderAt('/requests');
+    const user = userEvent.setup();
+    // The row's status, and the filter's choice.
+    expect(await screen.findAllByText('Freed up')).toHaveLength(2);
+    await user.click(await screen.findByRole('button', { name: 'The Matrix is no longer needed' }));
+    expect(await screen.findByText(asked)).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/free-ups')).toEqual({ kind: 'movie', tmdb_id: 603, season: null });
+    expect(await screen.findByRole('button', { name: 'Undo no longer needed for The Matrix' })).toHaveTextContent('Still needed');
+  });
+
+  it('lets an admin free up or keep what waits, with suggestions and warnings', async () => {
+    const entry = {
+      id: 3, kind: 'movie', tmdb_id: 603, tvdb_id: null, season: null, title: 'The Matrix', year: 1999, poster: null,
+      label: 'The Matrix (1999)', size: 4_000_000_000, requested_by: ['kid'],
+      asked_by: [{ name: 'kid', at: '2026-12-28T18:00:00+00:00' }],
+      watched: [{ id: 2, name: 'kid', state: 'watched', episodes: 0, of: 0, last: '2026-11-01T18:00:00+00:00' }],
+      created_at: '2026-12-28T18:00:00+00:00', error: null,
+    };
+    const suggestion = {
+      ...entry, id: null, suggested: true, tmdb_id: 604, title: 'The Matrix Reloaded', year: 2003,
+      label: 'The Matrix Reloaded (2003)', asked_by: [],
+    };
+    let freedIt = false;
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/free-ups': () => reply(200, {
+        waiting: freedIt ? [] : [entry], suggested: [suggestion], suggest: true,
+        warnings: ["Sonarr's Recycling Bin isn't set, so freed files are deleted for good."],
+        done: freedIt ? [{ id: 3, label: 'The Matrix (1999)', status: 'freed', size: 4_000_000_000, by: 'Boss', at: null }] : [],
+      }),
+      'POST /api/free-ups/3/free': () => {
+        freedIt = true;
+        return reply(200, { id: 3, status: 'freed', size: 4_000_000_000 });
+      },
+      'POST /api/free-ups/suggested': () => reply(200, { id: 5, status: 'kept', size: null }),
+      'PUT /api/free-ups/settings': () => reply(200, { suggest: false }),
+    });
+    renderAt('/free-up');
+    const user = userEvent.setup();
+    expect(await screen.findByRole('link', { name: 'Free up space' })).toBeInTheDocument();
+    expect(await screen.findByText(/Recycling Bin isn't set/)).toBeInTheDocument();
+    const waiting = screen.getByRole('list', { name: 'Waiting to be freed up' });
+    expect(within(waiting).getByText('4.0 GB on the server')).toBeInTheDocument();
+    expect(within(waiting).getByText('Asked for by kid')).toBeInTheDocument();
+    expect(within(waiting).getByText(/kid watched it, last/)).toBeInTheDocument();
+    await user.click(within(waiting).getByRole('button', { name: 'Free up The Matrix (1999)' }));
+    expect(within(waiting).getByText('Radarr stops looking for it, then deletes its files (4.0 GB).')).toBeInTheDocument();
+    await user.click(within(waiting).getByRole('button', { name: 'Yes, free it up' }));
+    expect(await screen.findByText('Freed up The Matrix (1999): 4.0 GB back.')).toBeInTheDocument();
+    expect(await screen.findByText('Nothing waits to be freed up.')).toBeInTheDocument();
+    expect(screen.getByText(/Freed up The Matrix \(1999\) \(4.0 GB\), by Boss/)).toBeInTheDocument();
+
+    const suggested = screen.getByRole('list', { name: 'Suggested' });
+    await user.click(within(suggested).getByRole('button', { name: 'Keep The Matrix Reloaded (2003)' }));
+    expect(await screen.findByText('Kept The Matrix Reloaded (2003).')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/free-ups/suggested')).toEqual({ kind: 'movie', tmdb_id: 604, tvdb_id: null, action: 'keep' });
+    await user.click(screen.getByRole('checkbox', { name: /Suggest what only one person asked for/ }));
+    expect(bodyOf(fetchMock, 'PUT', '/api/free-ups/settings')).toEqual({ suggest: false });
+  });
+});
+
+describe('Watch as you go', () => {
+  const law = {
+    kind: 'tv', title: 'Law & Order', year: 1990, tmdb_id: 549, tvdb_id: 72368, state: 'none', genres: [], cast: [],
+    crew: [], rating: null, overview: null, poster: null, requestable: true, mine: false, joinable: false,
+    seasons: [1, 2, 3, 4, 5, 6].map((n) => ({ number: n, name: `Season ${n}`, state: 'none', complete: false, mine: false, joinable: false })),
+  };
+  const linked = { ...kid, watch_along: true };
+
+  it('asks for a long show a season at a time', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(linked),
+      'GET /api/title/tv/549': law,
+      'POST /api/requests': () => reply(201, { id: 40, title: 'Law & Order', status: 'pending' }),
+    });
+    renderAt('/title/tv/549');
+    const user = userEvent.setup();
+    const how = await screen.findByRole('radiogroup', { name: 'How to get Law & Order' });
+    expect(within(how).getByRole('radio', { name: 'All seasons' })).toBeChecked();
+    await user.click(within(how).getByRole('radio', { name: 'Watch as you go' }));
+    expect(screen.queryByRole('checkbox', { name: 'Season 3' })).not.toBeInTheDocument();
+    expect(screen.getByText(/Each time you finish one on Plex, the next downloads/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Request with Watch as you go' }));
+    await vi.waitFor(() =>
+      expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({ kind: 'tv', tvdb_id: 72368, seasons: [], along: true }),
+    );
+  });
+
+  it('is not offered without a Plex link, or for a short show', async () => {
+    mockFetch({ 'GET /api/auth/status': status(kid), 'GET /api/title/tv/549': law });
+    const { unmount } = renderAt('/title/tv/549');
+    expect(await screen.findByRole('checkbox', { name: 'Season 3' })).toBeInTheDocument();
+    expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument();
+    unmount();
+    mockFetch({
+      'GET /api/auth/status': status(linked),
+      'GET /api/title/tv/549': { ...law, seasons: law.seasons.slice(0, 3) },
+    });
+    renderAt('/title/tv/549');
+    expect(await screen.findByRole('checkbox', { name: 'Season 3' })).toBeInTheDocument();
+    expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument();
+  });
+
+  it('says where a request stands on My requests', async () => {
+    window.localStorage.removeItem('requestarr.myRequests');
+    const req = {
+      ...pendingReq, id: 40, kind: 'tv', title: 'Law & Order', year: 1990, seasons: [2, 3], status: 'approved',
+      along: { through: 3, total: 38, next: 2, paused: false, done: false, line: 'Season 3 of 38 – next downloads when you finish Season 2' },
+    };
+    mockFetch({ 'GET /api/auth/status': status(linked), [MINE]: minePage([req]) });
+    renderAt('/requests');
+    expect(await screen.findByText('Law & Order, Watch as you go')).toBeInTheDocument();
+    expect(screen.getByText('Season 3 of 38 – next downloads when you finish Season 2')).toBeInTheDocument();
+  });
+
+  it('has its settings for admins', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/settings/media': {
+        plex: { account: null, machine_id: null, server_name: null, signin: false, new_profiles: true, ready: false, connected: false, linked: 0 },
+        jellyfin: { url: null, server_id: null, server_name: null, signin: false, new_profiles: true, ready: false, api_key_set: false, linked: 0 },
+        emby: { url: null, server_id: null, server_name: null, signin: false, new_profiles: true, ready: false, api_key_set: false, linked: 0 },
+      },
+      'GET /api/settings/watching': { on: true, plex: false, read_at: null, profiles: [], unmatched: [], owner: null },
+      'GET /api/settings/along': { ahead: 1, pause_weeks: 3, auto_free: false },
+      'PUT /api/settings/along': (init) => reply(200, JSON.parse(init.body)),
+    });
+    renderAt('/settings/sign-in');
+    const box = await screen.findByRole('region', { name: 'Watch as you go' });
+    const user = userEvent.setup();
+    await user.selectOptions(await within(box).findByLabelText('Seasons ahead'), '2');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'PUT', '/api/settings/along')).toEqual({ ahead: 2, pause_weeks: 3, auto_free: false }));
+    // Weeks out of range wait with the reason, and nothing more is sent.
+    const weeks = within(box).getByLabelText('Pause after this many weeks without watching');
+    await user.clear(weeks);
+    await user.type(weeks, '99');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await within(box).findByRole('alert')).toHaveTextContent('Pause after 1 to 52 weeks.');
+    expect(fetchMock.mock.calls.filter(([u, i]) => u === '/api/settings/along' && i?.method === 'PUT')).toHaveLength(1);
+  });
+});
+
+describe('What a role allows', () => {
+  const RIGHTS = { approve: false, see_others: false, report: true, better: true, free: true, along: true };
+  const onServer = {
+    kind: 'movie', tmdb_id: 603, title: 'The Matrix', year: 1999, poster: null, genres: [], rating: null,
+    requestable: true, state: 'available', mine: false, joinable: false, cast: [], crew: [], imdb_id: null,
+    trailer: null, overview: null,
+  };
+
+  it('hides what the role turns off', async () => {
+    mockFetch({
+      'GET /api/auth/status': status({ ...kid, rights: { ...RIGHTS, report: false, better: false } }),
+      'GET /api/title/movie/603': onServer,
+    });
+    renderAt('/title/movie/603');
+    expect(await screen.findByText('On the server')).toBeInTheDocument();
+    // Nothing left for the "…" menu.
+    expect(screen.queryByRole('button', { name: 'More for The Matrix' })).not.toBeInTheDocument();
+  });
+
+  it('keeps Report a problem in the menu when Get a better copy is off', async () => {
+    mockFetch({
+      'GET /api/auth/status': status({ ...kid, rights: { ...RIGHTS, better: false } }),
+      'GET /api/title/movie/603': onServer,
+    });
+    renderAt('/title/movie/603');
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'More for The Matrix' }));
+    expect(screen.getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['Report a problem']);
+  });
+
+  it('works the "…" menu and what it opens from the keyboard', async () => {
+    mockFetch({
+      'GET /api/auth/status': status({ ...kid, rights: RIGHTS }),
+      'GET /api/title/movie/603': onServer,
+      'GET /api/problems/types': { types: [] },
+      'GET /api/requests/better': { reasons: [], used: 0, left: 3 },
+    });
+    renderAt('/title/movie/603');
+    const user = userEvent.setup();
+    const more = await screen.findByRole('button', { name: 'More for The Matrix' });
+    more.focus();
+    await user.keyboard('{Enter}');
+    const items = screen.getAllByRole('menuitem');
+    expect(items[0]).toHaveFocus();
+    await user.keyboard('{ArrowDown}');
+    expect(items[1]).toHaveFocus();
+    await user.keyboard('{Home}');
+    expect(items[0]).toHaveFocus();
+    await user.keyboard('{End}');
+    expect(items.at(-1)).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(more).toHaveFocus();
+    // Report a problem opens under the row, takes focus, and Esc closes it.
+    await user.keyboard('{Enter}');
+    screen.getByRole('menuitem', { name: 'Report a problem' }).focus();
+    await user.keyboard('{Enter}');
+    const box = await screen.findByRole('group', { name: 'Report a problem with The Matrix' });
+    await waitFor(() => expect(box).toHaveFocus());
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('group', { name: 'Report a problem with The Matrix' })).not.toBeInTheDocument();
+    expect(more).toHaveFocus();
+  });
+
+  it('opens the "…" menu to the right when the button is near the left edge', async () => {
+    mockFetch({ 'GET /api/auth/status': status({ ...kid, rights: RIGHTS }), 'GET /api/title/movie/603': onServer });
+    renderAt('/title/movie/603');
+    const user = userEvent.setup();
+    const more = await screen.findByRole('button', { name: 'More for The Matrix' });
+    const at = vi.spyOn(more, 'getBoundingClientRect').mockReturnValue({ left: 16, right: 56, top: 0, bottom: 40, width: 40, height: 40 });
+    await user.click(more);
+    expect(screen.getByRole('menu')).toHaveClass('left-0');
+    await user.keyboard('{Escape}');
+    at.mockReturnValue({ left: 700, right: 740, top: 0, bottom: 40, width: 40, height: 40 });
+    await user.click(more);
+    expect(screen.getByRole('menu')).toHaveClass('right-0');
+  });
+
+  it("lists everyone's requests for a role that sees them", async () => {
+    window.localStorage.removeItem('requestarr.myRequests');
+    const theirs = { ...pendingReq, id: 31, user: 'sam', user_id: 3, title: 'Dune', status: 'pending' };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status({ ...kid, rights: { ...RIGHTS, see_others: true } }),
+      [MINE]: minePage([]),
+      [`${MINE}&whose=everyone`]: minePage([theirs]),
+    });
+    renderAt('/requests');
+    expect(await screen.findByText("You haven't requested anything yet.")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.selectOptions(screen.getByLabelText('Whose'), "Everyone's");
+    expect(await screen.findByRole('heading', { name: "Everyone's requests" })).toBeInTheDocument();
+    expect(await screen.findByText('sam')).toBeInTheDocument();
+    // Someone else's request is only to look at.
+    expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('whose=everyone'))).toBe(true);
+  });
+
+  it("doesn't offer everyone's requests to a role that can't see them", async () => {
+    mockFetch({
+      'GET /api/auth/status': status({ ...kid, rights: RIGHTS }),
+      [MINE]: minePage([]),
+    });
+    renderAt('/requests');
+    expect(await screen.findByText("You haven't requested anything yet.")).toBeInTheDocument();
+    expect(screen.queryByLabelText('Whose')).not.toBeInTheDocument();
+  });
+});
+
+describe('Several servers and 4K', () => {
+  const movie = {
+    kind: 'movie', tmdb_id: 603, title: 'The Matrix', original_title: null, year: 1999, date: '1999-03-30',
+    tagline: null, overview: 'A hacker learns what the world really is.', poster: null, backdrop: null, genres: [],
+    rating: null, votes: 0, tmdb_status: 'Released', trailer: null, imdb_id: null, runtime: 136, certification: null,
+    requestable: true, state: 'available', mine: false, joinable: false, cast: [], crew: [],
+  };
+
+  it('asks for a movie in 4K and then says where it stands', async () => {
+    let asked = false;
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds_4k: ['movie'] },
+      'GET /api/title/movie/603': () => reply(200, {
+        ...movie, four_k: asked ? { state: 'requested', mine: true } : { state: 'none', mine: false },
+      }),
+      'POST /api/requests': () => {
+        asked = true;
+        return reply(201, { id: 9, title: 'The Matrix', status: 'pending', is_4k: true });
+      },
+    });
+    renderAt('/title/movie/603');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Request The Matrix in 4K' }));
+    expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({ kind: 'movie', tmdb_id: 603, four_k: true });
+    expect(await screen.findByText('In 4K: you asked for it')).toBeInTheDocument();
+    expect(screen.getByText('On the server')).toBeInTheDocument();
+  });
+
+  it('offers a show its 4K seasons, without Watch as you go', async () => {
+    const show = {
+      ...movie, kind: 'tv', tmdb_id: 1396, tvdb_id: 81189, title: 'Breaking Bad', state: 'available', runtime: 47,
+      seasons: [
+        { number: 1, name: 'Season 1', state: 'available', complete: true, mine: false, joinable: false },
+        { number: 2, name: 'Season 2', state: 'available', complete: true, mine: false, joinable: false },
+      ],
+      four_k: { state: 'partial', mine: false, seasons: [{ number: 1, state: 'available' }, { number: 2, state: 'none' }] },
+    };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': { ...status({ ...kid, watch_along: true }), kinds_4k: ['tv'] },
+      'GET /api/title/tv/1396': show,
+      'POST /api/requests': reply(201, { id: 9, title: 'Breaking Bad', status: 'pending', is_4k: true }),
+    });
+    renderAt('/title/tv/1396');
+    const user = userEvent.setup();
+    expect(await screen.findByText('In 4K: partly on the server')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Request Breaking Bad in 4K' }));
+    expect(screen.queryByText('Watch as you go')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Request season in 4K' }));
+    expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({ kind: 'tv', tvdb_id: 81189, seasons: [2], four_k: true });
+  });
+
+  it('marks 4K requests on My requests', async () => {
+    window.localStorage.removeItem('requestarr.myRequests');
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      [MINE]: minePage([{ ...pendingReq, is_4k: true }]),
+    });
+    renderAt('/requests');
+    expect(await screen.findByText('The Matrix (1999), in 4K')).toBeInTheDocument();
+  });
+
+  // DESIGN-RULES A3.6: green only after a good answer in the last few
+  // minutes; red with since when; grey while it's asked.
+  describe('Connected pill', () => {
+    const hd = {
+      id: 1, service: 'radarr', name: 'Radarr', url: 'http://radarr.test', root_folder: '/movies', quality_profile_id: 4,
+      quality_profile_name: 'HD-1080p', minimum_availability: 'released', api_key_set: true, ready: true, is_4k: false, is_default: true,
+    };
+    const bindarr = { url: 'http://bindarr.test', api_key_set: true, ready: true };
+    const routes = (reach) => ({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': { radarr: hd, bindarr, servers: { radarr: [hd], sonarr: [] } },
+      'GET /api/settings/tmdb': { key_set: true },
+      ...(reach === undefined ? {} : { 'GET /api/settings/reach': reach }),
+    });
+
+    it('turns red with since when an app stops answering', async () => {
+      const since = new Date();
+      since.setHours(14, 10, 0, 0);
+      mockFetch(routes({
+        servers: { 1: { state: 'down', since: since.toISOString(), why: 'unreachable' } },
+        bindarr: { state: 'down', since: since.toISOString(), why: 'key' },
+      }));
+      renderAt('/settings/connections');
+      expect(await screen.findByText("Can't reach Radarr since 2:10 PM")).toBeInTheDocument();
+      expect(screen.getByText('API key turned down since 2:10 PM')).toBeInTheDocument();
+      expect(screen.queryByText('Connected')).not.toBeInTheDocument();
+      expect(document.getElementById('radarr')).toHaveClass('border-red-500/60');
+    });
+
+    it('says when something else answers at the address', async () => {
+      const since = new Date();
+      since.setHours(14, 10, 0, 0);
+      mockFetch(routes({ servers: { 1: { state: 'down', since: since.toISOString(), why: 'address' } }, bindarr: { state: 'ok' } }));
+      renderAt('/settings/connections');
+      expect(await screen.findByText('Wrong address since 2:10 PM')).toBeInTheDocument();
+    });
+
+    it('keeps only the newest answer, and the last one on a failed refresh', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+        const answers = [];
+        mockFetch({ ...routes(), 'GET /api/settings/reach': () => new Promise((done) => answers.push(done)) });
+        renderAt('/settings/connections');
+        await waitFor(() => expect(answers).toHaveLength(1));
+        answers[0](json({ servers: { 1: { state: 'ok' } }, bindarr: { state: 'ok' } }));
+        expect(await screen.findAllByText('Connected')).toHaveLength(2);
+        // A slow ask (a down app), then a newer one that answers first.
+        await act(() => vi.advanceTimersByTimeAsync(60000));
+        await act(() => vi.advanceTimersByTimeAsync(60000));
+        await waitFor(() => expect(answers).toHaveLength(3));
+        answers[2](json({ servers: { 1: { state: 'ok' } }, bindarr: { state: 'ok' } }));
+        answers[1](json({ servers: { 1: { state: 'down', since: new Date().toISOString(), why: 'unreachable' } }, bindarr: { state: 'ok' } }));
+        await act(() => vi.advanceTimersByTimeAsync(10));
+        expect(screen.queryByText(/^Can't reach Radarr since/)).not.toBeInTheDocument();
+        expect(screen.getAllByText('Connected')).toHaveLength(2);
+        // A refresh that fails keeps what it showed.
+        await act(() => vi.advanceTimersByTimeAsync(60000));
+        await waitFor(() => expect(answers).toHaveLength(4));
+        answers[3](json({ detail: 'down' }, 500));
+        await act(() => vi.advanceTimersByTimeAsync(10));
+        expect(screen.getAllByText('Connected')).toHaveLength(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('asks again when the page comes back into view, not while it is hidden', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const hidden = vi.spyOn(document, 'hidden', 'get');
+      try {
+        const fetchMock = mockFetch(routes({ servers: { 1: { state: 'ok' } }, bindarr: { state: 'ok' } }));
+        const asks = () => fetchMock.mock.calls.filter(([u]) => u === '/api/settings/reach').length;
+        const { unmount } = renderAt('/settings/connections');
+        expect(await screen.findAllByText('Connected')).toHaveLength(2);
+        hidden.mockReturnValue(true);
+        await act(() => vi.advanceTimersByTimeAsync(120000));
+        expect(asks()).toBe(1);
+        hidden.mockReturnValue(false);
+        act(() => document.dispatchEvent(new Event('visibilitychange')));
+        await waitFor(() => expect(asks()).toBe(2));
+        // Gone from the page: no more asking.
+        unmount();
+        await act(() => vi.advanceTimersByTimeAsync(120000));
+        act(() => document.dispatchEvent(new Event('visibilitychange')));
+        expect(asks()).toBe(2);
+      } finally {
+        hidden.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("is grey while it asks, and shows nothing when it can't find out", async () => {
+      let answer;
+      mockFetch({ ...routes(), 'GET /api/settings/reach': () => new Promise((done) => { answer = done; }) });
+      renderAt('/settings/connections');
+      expect(await screen.findAllByText('Checking…')).toHaveLength(2);
+      answer(new Response(JSON.stringify({ detail: 'down' }), { status: 500, headers: { 'Content-Type': 'application/json' } }));
+      await waitFor(() => expect(screen.queryByText('Checking…')).not.toBeInTheDocument());
+      expect(screen.queryByText('Connected')).not.toBeInTheDocument();
+    });
+
+    it('asks again each minute while the page is open', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        let reply = { servers: { 1: { state: 'ok' } }, bindarr: { state: 'ok' } };
+        const fetchMock = mockFetch({ ...routes(), 'GET /api/settings/reach': () => Promise.resolve(new Response(JSON.stringify(reply), { headers: { 'Content-Type': 'application/json' } })) });
+        renderAt('/settings/connections');
+        expect(await screen.findAllByText('Connected')).toHaveLength(2);
+        reply = { servers: { 1: { state: 'down', since: new Date().toISOString(), why: 'error' } }, bindarr: { state: 'ok' } };
+        await act(() => vi.advanceTimersByTimeAsync(60000));
+        expect(await screen.findByText(/^Errors since /)).toBeInTheDocument();
+        expect(fetchMock.mock.calls.filter(([u]) => u === '/api/settings/reach').length).toBe(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it('lists each Radarr, adds a 4K one and picks the default', async () => {
+    const hd = {
+      id: 1, service: 'radarr', name: 'Radarr', url: 'http://radarr.test', root_folder: '/movies', quality_profile_id: 4,
+      quality_profile_name: 'HD-1080p', minimum_availability: 'released', api_key_set: true, ready: true, is_4k: false, is_default: true,
+    };
+    const anime = { ...hd, id: 2, name: 'Radarr anime', url: 'http://anime.test', is_default: false };
+    const uhd = { ...hd, id: 3, name: 'Radarr 4K', url: 'http://uhd.test', is_4k: true, is_default: true };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': { radarr: hd, servers: { radarr: [hd, anime], sonarr: [] } },
+      'GET /api/settings/tmdb': { key_set: true },
+      'POST /api/settings/services/radarr/test': {
+        version: '5.0.0', root_folders: [{ path: '/movies', free_space: 1 }], quality_profiles: [{ id: 4, name: 'HD-1080p' }],
+      },
+      'POST /api/settings/servers/radarr': { radarr: [hd, anime, uhd], sonarr: [] },
+      'POST /api/settings/servers/2/default': { radarr: [{ ...anime, is_default: true }, { ...hd, is_default: false }, uhd], sonarr: [] },
+      'GET /api/settings/reach': { servers: { 1: { state: 'ok' }, 2: { state: 'ok' }, 3: { state: 'ok' } } },
+    });
+    renderAt('/settings/connections');
+    const user = userEvent.setup();
+    expect(await screen.findByRole('heading', { name: /Radarr anime/ })).toBeInTheDocument();
+    expect(await screen.findAllByText('Connected')).toHaveLength(2);
+    expect(screen.getByText('Default')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Add a 4K Radarr' }));
+    // A new server is only its window until it's saved.
+    const adding = screen.getByRole('dialog');
+    expect(within(adding).getByLabelText('Radarr name')).toHaveFocus();
+    expect(within(adding).queryByRole('button', { name: 'Remove' })).not.toBeInTheDocument();
+    await user.type(within(adding).getByLabelText('Radarr name'), 'Radarr 4K');
+    expect(within(adding).getByLabelText('For 4K requests (only those)')).toBeChecked();
+    await user.type(within(adding).getByLabelText('Radarr address'), 'http://uhd.test');
+    await user.type(within(adding).getByLabelText('Radarr API key'), 'pasted-key');
+    await user.click(within(adding).getByRole('button', { name: 'Test' }));
+    expect(await within(adding).findByText('Connected to Radarr 5.0.0.')).toBeInTheDocument();
+    await user.click(within(adding).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('4K · Default')).toBeInTheDocument();
+    expect(await screen.findAllByText('Connected')).toHaveLength(3);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/settings/servers/radarr')).toEqual({
+      url: 'http://uhd.test', api_key: 'pasted-key', root_folder: '/movies', quality_profile_id: 4,
+      minimum_availability: 'released', name: 'Radarr 4K', is_4k: true, tags: [], tag_requester: false,
+      anime_root_folder: null, anime_quality_profile_id: null, anime_tags: [],
+    });
+    await user.click(screen.getByRole('button', { name: 'Make it the default' }));
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([u]) => u === '/api/settings/servers/2/default')).toBe(true));
+  });
+
+  it("saves a server's tags and tagging who asked", async () => {
+    const hd = {
+      id: 1, service: 'radarr', name: 'Radarr', url: 'http://radarr.test', root_folder: '/movies', quality_profile_id: 4,
+      quality_profile_name: 'HD-1080p', minimum_availability: 'released', api_key_set: true, ready: true, is_4k: false,
+      is_default: true, tags: [], tag_requester: false,
+    };
+    const anime = { ...hd, id: 2, name: 'Radarr anime', url: 'http://anime.test', is_default: false };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': { radarr: hd, servers: { radarr: [hd, anime], sonarr: [] } },
+      'GET /api/settings/tmdb': { key_set: true },
+      'GET /api/settings/routing': { rules: [], servers: [], users: [], roles: [], languages: [], genres: { movie: [], tv: [] } },
+      'PUT /api/settings/servers/2': (init) => reply(200, {
+        radarr: [hd, { ...anime, ...JSON.parse(init.body), tags: ['anime', 'kids'] }], sonarr: [],
+      }),
+    });
+    renderAt('/settings/connections');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Edit Radarr anime' }));
+    await user.type(screen.getByLabelText('Radarr anime tags'), 'Anime, kids');
+    await user.click(screen.getByLabelText('Also tag who asked (like 7-mom)'));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'PUT', '/api/settings/servers/2')).toMatchObject({
+      tags: ['Anime', 'kids'], tag_requester: true,
+    }));
+    expect(await screen.findByText('anime, kids, who asked')).toBeInTheDocument();
+  });
+
+  it('offers 4K on a role once a 4K server takes it', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/roles': { ...ROLES_REPLY, kinds_4k: ['movie'] },
+      'PATCH /api/roles/3': (init) => reply(200, { ...ROLES_REPLY.roles[2], ...JSON.parse(init.body) }),
+    });
+    renderAt('/settings/roles');
+    const user = userEvent.setup();
+    const kids = await screen.findByRole('region', { name: 'Kids role' });
+    await user.click(within(kids).getByLabelText('Ask for movies and shows in 4K (Kids)'));
+    await user.click(within(kids).getByLabelText('Movies: Approved without asking in 4K (Kids)'));
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'PATCH', '/api/roles/3')).toMatchObject({
+      four_k: true, auto_4k_kinds: ['movie'],
+    }));
+  });
+});
+
+describe('Where requests go', () => {
+  const hd = {
+    id: 1, service: 'radarr', name: 'Radarr', url: 'http://radarr.test', root_folder: '/movies', quality_profile_id: 4,
+    quality_profile_name: 'HD-1080p', minimum_availability: 'released', api_key_set: true, ready: true, is_4k: false,
+    is_default: true, tags: [], tag_requester: false,
+  };
+  const anime = { ...hd, id: 2, name: 'Radarr anime', is_default: false };
+  const page = (rules = []) => ({
+    rules,
+    servers: [
+      { id: 1, service: 'radarr', name: 'Radarr', is_4k: false, ready: true },
+      { id: 2, service: 'radarr', name: 'Radarr anime', is_4k: false, ready: true },
+      { id: 5, service: 'sonarr', name: 'Sonarr', is_4k: false, ready: true },
+    ],
+    users: [{ id: 7, name: 'Mom' }],
+    roles: [{ id: 3, name: 'Kids' }],
+    languages: ['en', 'ja'],
+    genres: { movie: [{ id: 16, name: 'Animation' }, { id: 28, name: 'Action' }], tv: [{ id: 18, name: 'Drama' }] },
+  });
+  const made = {
+    id: 9, name: 'Anime movies', on: true, server_id: 2, genres: [16], languages: ['ja'],
+    keywords: [{ id: 210024, name: 'anime' }], user_ids: [], role_ids: [], quality_profile_id: 7,
+    quality_profile_name: 'Space saver', root_folder: '/anime', tags: ['anime'],
+  };
+
+  it('warns before a rule left with no roles goes back on, and removes it from its window', async () => {
+    // Turned off when the only role it named was removed.
+    const off = { ...made, on: false, genres: [], languages: [], keywords: [] };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': { radarr: hd, servers: { radarr: [hd, anime], sonarr: [] } },
+      'GET /api/settings/tmdb': { key_set: true },
+      'GET /api/settings/routing': page([off]),
+      'GET /api/settings/routing/servers/2/options': { quality_profiles: [{ id: 7, name: 'Space saver' }], root_folders: ['/anime'] },
+      'DELETE /api/settings/routing/9': page(),
+    });
+    renderAt('/settings/connections');
+    const user = userEvent.setup();
+    const card = await screen.findByRole('region', { name: 'Where requests go' });
+    await user.click(await within(card).findByRole('button', { name: 'Edit the rule Anime movies' }));
+    const form = screen.getByRole('dialog', { name: 'Edit the rule Anime movies' });
+    expect(within(form).queryByRole('status')).not.toBeInTheDocument();
+    await user.click(within(form).getByLabelText('Rule is on'));
+    expect(within(form).getByRole('status')).toHaveTextContent("No roles or users are picked, so once it's on it takes requests from everyone.");
+    await user.click(within(form).getByLabelText('Kids'));
+    expect(within(form).queryByRole('status')).not.toBeInTheDocument();
+    await user.click(within(form).getByRole('button', { name: 'Remove' }));
+    await user.click(within(await screen.findByRole('alertdialog', { name: 'Remove the rule Anime movies?' })).getByRole('button', { name: 'Remove rule' }));
+    expect(await screen.findByText('The rule Anime movies is removed.')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([u, i]) => u === '/api/settings/routing/9' && i?.method === 'DELETE')).toBe(true);
+  });
+
+  it("says in the rule's window when Remove fails", async () => {
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': { radarr: hd, servers: { radarr: [hd, anime], sonarr: [] } },
+      'GET /api/settings/tmdb': { key_set: true },
+      'GET /api/settings/routing': page([made]),
+      'GET /api/settings/routing/servers/2/options': { quality_profiles: [{ id: 7, name: 'Space saver' }], root_folders: ['/anime'] },
+      'DELETE /api/settings/routing/9': () => reply(500, { detail: 'The database is busy. Try again.' }),
+    });
+    renderAt('/settings/connections');
+    const user = userEvent.setup();
+    const card = await screen.findByRole('region', { name: 'Where requests go' });
+    await user.click(await within(card).findByRole('button', { name: 'Edit the rule Anime movies' }));
+    const form = screen.getByRole('dialog', { name: 'Edit the rule Anime movies' });
+    await user.click(within(form).getByRole('button', { name: 'Remove' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove rule' }));
+    expect(await within(form).findByRole('alert')).toHaveTextContent('The database is busy. Try again.');
+    expect(within(card).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('adds a rule with conditions and picks', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': { radarr: hd, servers: { radarr: [hd, anime], sonarr: [] } },
+      'GET /api/settings/tmdb': { key_set: true },
+      'GET /api/settings/routing': page(),
+      'GET /api/settings/routing/servers/1/options': { quality_profiles: [{ id: 4, name: 'HD-1080p' }], root_folders: ['/movies'] },
+      'GET /api/settings/routing/servers/2/options': {
+        quality_profiles: [{ id: 4, name: 'HD-1080p' }, { id: 7, name: 'Space saver' }], root_folders: ['/movies', '/anime'],
+      },
+      'GET /api/settings/routing/keywords?q=anime': [{ id: 210024, name: 'anime' }, { id: 287501, name: 'anime adaptation' }],
+      'POST /api/settings/routing': page([made]),
+    });
+    renderAt('/settings/connections');
+    const user = userEvent.setup();
+    const card = await screen.findByRole('region', { name: 'Where requests go' });
+    await user.click(await within(card).findByRole('button', { name: 'Add a rule' }));
+    const form = screen.getByRole('dialog', { name: 'New rule' });
+    expect(within(form).getByLabelText('Rule name')).toHaveFocus();
+    // A rule isn't a connection: no Test, and nothing to remove yet.
+    expect(within(form).queryByRole('button', { name: 'Test' })).not.toBeInTheDocument();
+    expect(within(form).queryByRole('button', { name: 'Remove' })).not.toBeInTheDocument();
+    expect(within(form).getByRole('group', { name: 'When' })).toBeInTheDocument();
+    await user.type(within(form).getByLabelText('Rule name'), 'Anime movies');
+    await user.selectOptions(within(form).getByLabelText('Send to'), '2');
+    await user.click(within(form).getByLabelText('Animation'));
+    await user.click(within(form).getByLabelText(/Japanese/));
+    await user.type(within(form).getByLabelText('Find a keyword'), 'anime');
+    await user.click(within(form).getByRole('button', { name: 'Find' }));
+    await user.click(await within(form).findByRole('button', { name: 'Add anime' }));
+    await within(form).findByRole('option', { name: 'Space saver' });
+    await user.selectOptions(within(form).getByLabelText('Quality profile'), '7');
+    await user.selectOptions(within(form).getByLabelText('Folder'), '/anime');
+    await user.type(within(form).getByLabelText('More tags (with commas)'), 'anime');
+    await user.click(within(form).getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'POST', '/api/settings/routing')).toEqual({
+      name: 'Anime movies', on: true, server_id: 2, genres: [16], languages: ['ja'],
+      keywords: [{ id: 210024, name: 'anime' }], user_ids: [], role_ids: [], quality_profile_id: 7,
+      root_folder: '/anime', tags: ['anime'], series_type: null,
+    }));
+    expect(await within(card).findByText('1. Anime movies')).toBeInTheDocument();
+    expect(within(card).getByText(/Genres: Animation · Language: Japanese · Keywords: anime/)).toBeInTheDocument();
+    expect(within(card).getByText(/Goes to Radarr anime \(movies\) · Space saver · \/anime · Tags: anime/)).toBeInTheDocument();
+    expect(screen.getByText('Saved.')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('moves and removes rules', async () => {
+    const second = { ...made, id: 10, name: 'Mom', genres: [], languages: [], keywords: [], user_ids: [7],
+      quality_profile_id: null, quality_profile_name: null, root_folder: null, tags: [] };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': { radarr: hd, servers: { radarr: [hd, anime], sonarr: [] } },
+      'GET /api/settings/tmdb': { key_set: true },
+      'GET /api/settings/routing': page([made, second]),
+      'POST /api/settings/routing/10/move': page([second, made]),
+      'DELETE /api/settings/routing/9': page([second]),
+    });
+    renderAt('/settings/connections');
+    const user = userEvent.setup();
+    const card = await screen.findByRole('region', { name: 'Where requests go' });
+    expect(await within(card).findByText('Asked by: Mom')).toBeInTheDocument();
+    expect(within(card).getByRole('button', { name: 'Move Anime movies up' })).toBeDisabled();
+    await user.click(within(card).getByRole('button', { name: 'Move Mom up' }));
+    expect(bodyOf(fetchMock, 'POST', '/api/settings/routing/10/move')).toEqual({ by: -1 });
+    expect(await within(card).findByText('1. Mom')).toBeInTheDocument();
+    await user.click(within(card).getByRole('button', { name: 'Remove Anime movies' }));
+    await user.click(within(screen.getByRole('alertdialog', { name: 'Remove the rule Anime movies?' })).getByRole('button', { name: 'Remove rule' }));
+    await vi.waitFor(() => expect(within(card).queryByText(/Anime movies/)).not.toBeInTheDocument());
+  });
+
+  it('shows on a waiting request where it goes', async () => {
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/requests?status=pending': [{ ...pendingReq, editable: true }],
+      'GET /api/requests?status=failed': [],
+      'GET /api/requests?status=removed': [],
+      'GET /api/requests?limit=50': [],
+      [`GET /api/requests/${pendingReq.id}/edit`]: {
+        id: pendingReq.id, kind: 'movie', title: 'The Matrix', seasons: null, episodes: null, quality_profile_id: null,
+        root_folder: null, quality_profiles: [{ id: 7, name: 'Space saver' }], root_folders: ['/anime'],
+        default_quality_profile_id: 7, default_root_folder: '/anime', server: 'Radarr anime', rule: 'Anime movies',
+        tags: ['anime', '2-kid'],
+      },
+    });
+    renderAt('/approvals');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Change The Matrix' }));
+    expect(await screen.findByText('Goes to Radarr anime, by the rule Anime movies. Tags: anime, 2-kid')).toBeInTheDocument();
+  });
+});
+
+describe('Asking for someone else, and picking where', () => {
+  const RIGHTS_ALL = { approve: true, see_others: true, report: true, better: true, free: true, along: true, advanced: true };
+  const matrixTitle = {
+    kind: 'movie', tmdb_id: 603, title: 'The Matrix', original_title: null, year: 1999, tagline: null, overview: null,
+    poster: null, backdrop: null, genres: [], rating: null, votes: 0, tmdb_status: 'Released', trailer: null, imdb_id: null,
+    runtime: 136, certification: null, requestable: true, state: 'none', mine: false, joinable: false, cast: [], crew: [],
+  };
+  const where = (serverId) => ({
+    servers: [{ id: 1, name: 'Radarr', default: true }, { id: 3, name: 'Radarr anime', default: false }],
+    server_id: serverId,
+    quality_profiles: serverId === 3 ? [{ id: 4, name: 'HD-1080p' }] : [{ id: 4, name: 'HD-1080p' }, { id: 7, name: 'Space saver' }],
+    root_folders: serverId === 3 ? ['/anime'] : ['/movies'],
+    default_quality_profile_id: 7, default_root_folder: serverId === 3 ? '/anime' : '/movies',
+  });
+
+  it('asks for a movie for someone else, on a picked server', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status({ ...boss, rights: RIGHTS_ALL }),
+      'GET /api/title/movie/603': matrixTitle,
+      'GET /api/requests/people': { people: [
+        { id: 2, name: 'kid', kinds: ['movie', 'tv'], four_k: false },
+        { id: 4, name: 'reader', kinds: ['book'], four_k: false },
+      ] },
+      'GET /api/requests/where?kind=movie': where(1),
+      'GET /api/requests/where?kind=movie&server_id=3': where(3),
+      'POST /api/requests': () => reply(201, { id: 9, title: 'The Matrix', status: 'approved', user: 'kid', made_by: 'Boss' }),
+    });
+    renderAt('/title/movie/603');
+    const user = userEvent.setup();
+    await fromMenu(user, 'The Matrix', 'Request options…');
+    const options = screen.getByRole('group', { name: 'Request options' });
+    const askFor = within(options).getByRole('combobox', { name: 'Ask for' });
+    await within(options).findByRole('option', { name: 'kid' });
+    expect(within(options).getByRole('option', { name: "reader (their role can't ask for this)" })).toBeDisabled();
+    await user.selectOptions(askFor, '2');
+    const server = await within(options).findByRole('combobox', { name: 'Server' });
+    expect(within(options).getByRole('option', { name: 'Default: Space saver' })).toBeInTheDocument();
+    await user.selectOptions(server, '3');
+    await within(options).findByRole('option', { name: 'Default: /anime' });
+    await user.selectOptions(within(options).getByRole('combobox', { name: 'Folder' }), '/anime');
+    expect(within(options).getByText("A pick keeps it on Radarr anime: rules for where requests go don't move it.")).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Request The Matrix' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('The Matrix is requested for kid and on its way.');
+    expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({
+      kind: 'movie', tmdb_id: 603, for_user_id: 2, server_id: 3, root_folder: '/anime',
+    });
+  });
+
+  const PEOPLE = { people: [
+    { id: 2, name: 'kid', kinds: ['movie', 'tv', 'book', 'comic'], four_k: false },
+    { id: 4, name: 'gamer', kinds: ['game'], four_k: false },
+  ] };
+
+  it('asks for a book for someone else, with no server to pick', async () => {
+    const hyperion = {
+      kind: 'book', title: 'Hyperion', author: 'Dan Simmons', authors: ['Dan Simmons'], year: 1989, series: null,
+      provider: 'google_books', foreign_id: 'gb-1', poster: null, overview: null, state: 'none',
+      formats: [{ format: 'ebook', state: 'none' }, { format: 'audiobook', state: 'none' }],
+    };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status({ ...boss, rights: RIGHTS_ALL }),
+      'GET /api/book/google_books/gb-1': hyperion,
+      'GET /api/requests/people': PEOPLE,
+      'POST /api/requests': () => reply(201, { id: 9, title: 'Hyperion', status: 'approved', user: 'kid', made_by: 'Boss' }),
+    });
+    renderAt('/book/google_books/gb-1');
+    const user = userEvent.setup();
+    await fromMenu(user, 'Hyperion', 'Request options…');
+    const options = screen.getByRole('group', { name: 'Request options' });
+    await within(options).findByRole('option', { name: 'kid' });
+    expect(within(options).getByRole('option', { name: "gamer (their role can't ask for this)" })).toBeDisabled();
+    // Books have no Radarr or Sonarr to pick.
+    expect(within(options).queryByRole('combobox', { name: 'Quality profile' })).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([u]) => String(u).startsWith('/api/requests/where'))).toBe(false);
+    await user.selectOptions(within(options).getByRole('combobox', { name: 'Ask for' }), '2');
+    await user.click(screen.getByRole('button', { name: 'Request Hyperion, both' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Hyperion is requested for kid and on its way.');
+    expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({
+      kind: 'book', provider: 'google_books', foreign_id: 'gb-1', formats: ['ebook', 'audiobook'], for_user_id: 2,
+    });
+  });
+
+  it('reports a problem with a book from the "…" menu, in one row with Request', async () => {
+    const book = {
+      kind: 'book', title: 'Hyperion', author: 'Dan Simmons', authors: ['Dan Simmons'], year: 1989, series: null,
+      provider: 'google_books', foreign_id: 'gb-1', poster: null, overview: null, state: 'available',
+      formats: [{ format: 'ebook', state: 'available' }, { format: 'audiobook', state: 'none' }],
+    };
+    mockFetch({
+      'GET /api/auth/status': status({ ...boss, rights: RIGHTS_ALL }),
+      'GET /api/book/google_books/gb-1': book,
+      'GET /api/problems/types': { types: [] },
+    });
+    renderAt('/book/google_books/gb-1');
+    const user = userEvent.setup();
+    const more = await screen.findByRole('button', { name: 'More for Hyperion' });
+    // One row (DESIGN-RULES C2.5): the format choice, Request, then "…".
+    expect(more.parentElement.parentElement).toBe(screen.getByRole('radio', { name: 'Ebook' }).closest('.flex-wrap'));
+    await user.click(more);
+    expect(screen.getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['Request options…', 'Report a problem']);
+    await user.click(screen.getByRole('menuitem', { name: 'Report a problem' }));
+    const box = await screen.findByLabelText('Report a problem with Hyperion');
+    await waitFor(() => expect(box).toHaveFocus());
+    await user.click(within(box).getByRole('button', { name: 'Never mind' }));
+    expect(screen.queryByLabelText('Report a problem with Hyperion')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'More for Hyperion' })).toHaveFocus();
+  });
+
+  it('forgets who it was for once the options go away', async () => {
+    const book = (ebook, audiobook) => ({
+      kind: 'book', title: 'Hyperion', author: 'Dan Simmons', authors: ['Dan Simmons'], year: 1989, series: null,
+      provider: 'google_books', foreign_id: 'gb-1', poster: null, overview: null, state: 'none',
+      formats: [{ format: 'ebook', state: ebook }, { format: 'audiobook', state: audiobook }],
+    });
+    let asked = 0;
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status({ ...boss, rights: RIGHTS_ALL }),
+      'GET /api/book/google_books/gb-1': () => reply(200, asked ? book('requested', 'none') : book('none', 'none')),
+      'GET /api/requests/people': PEOPLE,
+      'POST /api/requests': () => {
+        asked += 1;
+        return reply(201, { id: 8 + asked, title: 'Hyperion', status: 'approved', user: 'kid', made_by: 'Boss' });
+      },
+    });
+    renderAt('/book/google_books/gb-1');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('radio', { name: 'Ebook' }));
+    await fromMenu(user, 'Hyperion', 'Request options…');
+    const options = screen.getByRole('group', { name: 'Request options' });
+    await within(options).findByRole('option', { name: 'kid' });
+    await user.selectOptions(within(options).getByRole('combobox', { name: 'Ask for' }), '2');
+    await user.click(screen.getByRole('button', { name: 'Request Hyperion, ebook' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Hyperion is requested for kid and on its way.');
+    // The ebook is requested, so the options went away. The audiobook is for me.
+    await user.click(screen.getByRole('radio', { name: 'Audiobook' }));
+    expect(screen.queryByRole('group', { name: 'Request options' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'More for Hyperion' }));
+    expect(screen.getByRole('menuitem', { name: 'Request options…' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: 'Request Hyperion, audiobook' }));
+    await waitFor(() => expect(asked).toBe(2));
+    const last = fetchMock.mock.calls.filter(([u, i]) => u === '/api/requests' && i?.method === 'POST').at(-1);
+    expect(JSON.parse(last[1].body)).toEqual({ kind: 'book', provider: 'google_books', foreign_id: 'gb-1', formats: ['audiobook'] });
+  });
+
+  const shelf = (id, title, extra = {}) => ({
+    kind: 'book', title, author: 'Mira Holt', authors: ['Mira Holt'], year: 2015, provider: 'hardcover', foreign_id: id,
+    poster: null, series: null, series_position: null, state: 'none',
+    formats: [{ format: 'ebook', state: 'none', joinable: false, mine: false }, { format: 'audiobook', state: 'none', joinable: false, mine: false }],
+    ...extra,
+  });
+
+  it("asks for all of an author's books for someone else", async () => {
+    window.localStorage.clear();
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status({ ...boss, rights: RIGHTS_ALL }),
+      'GET /api/author?name=Mira%20Holt': {
+        name: 'Mira Holt', photo: null, bio: null, born_year: null, death_year: null, source: 'hardcover', series_known: true,
+        total: 2, series: [], books: [shelf('lc-3', 'The Drowned Bell'), shelf('lc-4', 'Harbor of Glass')],
+      },
+      'GET /api/requests/people': PEOPLE,
+      'POST /api/requests/books': () => reply(201, {
+        requests: [{ id: 7, title: 'The Drowned Bell', status: 'approved' }, { id: 8, title: 'Harbor of Glass', status: 'approved' }],
+        joined: 0, skipped: [], unknown: 0,
+      }),
+    });
+    renderAt('/author?name=Mira%20Holt');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Request options…' }));
+    const options = screen.getByRole('group', { name: 'Request options' });
+    await within(options).findByRole('option', { name: 'kid' });
+    expect(within(options).queryByRole('combobox', { name: 'Quality profile' })).not.toBeInTheDocument();
+    await user.selectOptions(within(options).getByRole('combobox', { name: 'Ask for' }), '2');
+    await user.click(screen.getByRole('button', { name: "Request all of Mira Holt's books (2)" }));
+    await user.click(screen.getByRole('button', { name: 'Yes, request 2' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('2 books are requested for kid and on their way.');
+    expect(bodyOf(fetchMock, 'POST', '/api/requests/books')).toEqual({
+      items: [{ provider: 'hardcover', foreign_id: 'lc-3' }, { provider: 'hardcover', foreign_id: 'lc-4' }],
+      formats: ['ebook'], for_user_id: 2,
+    });
+  });
+
+  it("asks for a series for someone else, past your own limit", async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status({ ...boss, rights: RIGHTS_ALL }),
+      'GET /api/series/7': {
+        id: 7, name: 'Lantern Coast', author: 'Mira Holt', extras: [],
+        books: [
+          shelf('lc-3', 'The Drowned Bell', { place: 3, part: 'main', holds: null, out: true }),
+          shelf('lc-4', 'Harbor of Glass', { place: 4, part: 'main', holds: null, out: true }),
+        ],
+        limit: { kind: 'book', limit: 1, used: 1, remaining: 0, days: 7, next_free_at: null },
+      },
+      'GET /api/requests/people': PEOPLE,
+      'POST /api/requests/books': () => reply(201, {
+        requests: [{ id: 7, title: 'The Drowned Bell', status: 'approved' }, { id: 8, title: 'Harbor of Glass', status: 'approved' }],
+        joined: 1, skipped: ['Salt and Cinder'], unknown: 0,
+      }),
+    });
+    renderAt('/series/7?as=ebook');
+    const user = userEvent.setup();
+    expect(await screen.findByText("You've used your 1 book for the last 7 days.")).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Request selected (2)' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Request options…' }));
+    const options = screen.getByRole('group', { name: 'Request options' });
+    await within(options).findByRole('option', { name: 'kid' });
+    await user.selectOptions(within(options).getByRole('combobox', { name: 'Ask for' }), '2');
+    // Your own limit doesn't count for someone else.
+    expect(screen.queryByText("You've used your 1 book for the last 7 days.")).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Request selected (2)' }));
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      '2 books are requested for kid and on their way. kid is on the list for 1 book someone else asked for. 1 was already on the server or theirs.',
+    );
+    expect(bodyOf(fetchMock, 'POST', '/api/requests/books')).toEqual({
+      items: [{ provider: 'hardcover', foreign_id: 'lc-3' }, { provider: 'hardcover', foreign_id: 'lc-4' }],
+      formats: ['ebook'], series: 7, for_user_id: 2,
+    });
+  });
+
+  it('asks for a comic run for someone else; the issue cards stay your own', async () => {
+    const issue = (id, number, extra = {}) => ({
+      kind: 'comic', scope: 'issue', id, target: `4000-${id}`, number, name: null, title: `Saga #${number}`, poster: null,
+      cover_date: null, year: 2012, volume: { id: 99, name: 'Saga' }, state: 'none', joinable: false, mine: false, ...extra,
+    });
+    const saga = {
+      kind: 'comic', scope: 'run', id: 99, target: '4050-99', title: 'Saga', year: 2012, publisher: 'Image', poster: null,
+      deck: null, description: null, site_url: null, issue_count: 2, have: 0, missing: 2, followed: false, state: 'none',
+      joinable: false, mine: false, people: [], issues: [issue(1001, '1'), issue(1002, '2')],
+    };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status({ ...boss, rights: RIGHTS_ALL }),
+      'GET /api/comic/run/99': saga,
+      'GET /api/requests/people': PEOPLE,
+      'POST /api/requests': () => reply(201, { id: 9, title: 'Saga', status: 'approved', user: 'kid', made_by: 'Boss' }),
+    });
+    renderAt('/comic/run/99');
+    const user = userEvent.setup();
+    await fromMenu(user, 'Saga', 'Request options…');
+    const options = screen.getByRole('group', { name: 'Request options' });
+    await within(options).findByRole('option', { name: 'kid' });
+    await user.selectOptions(within(options).getByRole('combobox', { name: 'Ask for' }), '2');
+    await user.click(screen.getByRole('button', { name: 'Request run: Saga' }));
+    await user.click(screen.getByRole('button', { name: 'Yes, request' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Saga is requested for kid and on its way.');
+    expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({
+      kind: 'comic', provider: 'comicvine', foreign_id: '4050-99', for_user_id: 2,
+    });
+    // An issue card's Request is a plain one, for you.
+    await user.click(screen.getByRole('button', { name: 'Request: Saga #2' }));
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([u, i]) => u === '/api/requests' && i?.method === 'POST')).toHaveLength(2));
+    const last = fetchMock.mock.calls.filter(([u, i]) => u === '/api/requests' && i?.method === 'POST').at(-1);
+    expect(JSON.parse(last[1].body)).toEqual({ kind: 'comic', provider: 'comicvine', foreign_id: '4000-1002' });
+  });
+
+  it('shows no options to a plain profile, or with an older server', async () => {
+    mockFetch({
+      'GET /api/auth/status': status({ ...kid, rights: { ...RIGHTS_ALL, approve: false, see_others: false, advanced: false } }),
+      'GET /api/title/movie/603': matrixTitle,
+    });
+    const { unmount } = renderAt('/title/movie/603');
+    expect(await screen.findByRole('button', { name: 'Request The Matrix' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Request options…' })).not.toBeInTheDocument();
+    unmount();
+    mockFetch({ 'GET /api/auth/status': status(boss), 'GET /api/title/movie/603': matrixTitle });
+    renderAt('/title/movie/603');
+    expect(await screen.findByRole('button', { name: 'Request The Matrix' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Request options…' })).not.toBeInTheDocument();
+  });
+
+  it('a trusted role picks the profile, without Ask for', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status({ ...kid, rights: { ...RIGHTS_ALL, approve: false, see_others: false } }),
+      'GET /api/title/movie/603': matrixTitle,
+      'GET /api/requests/where?kind=movie': where(1),
+      'POST /api/requests': () => reply(201, { id: 9, title: 'The Matrix', status: 'pending' }),
+    });
+    renderAt('/title/movie/603');
+    const user = userEvent.setup();
+    await fromMenu(user, 'The Matrix', 'Request options…');
+    const options = screen.getByRole('group', { name: 'Request options' });
+    await user.selectOptions(await within(options).findByRole('combobox', { name: 'Quality profile' }), '4');
+    expect(within(options).queryByRole('combobox', { name: 'Ask for' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Request The Matrix' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('The Matrix is requested and waits for approval.');
+    expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({ kind: 'movie', tmdb_id: 603, quality_profile_id: 4 });
+  });
+
+  it('says on a request who asked for it for you', async () => {
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      [MINE]: minePage([{ ...pendingReq, status: 'approved', user: 'kid', made_by: 'Boss' }]),
+    });
+    renderAt('/requests');
+    expect(await screen.findByText('Boss asked for it for you.')).toBeInTheDocument();
+  });
+
+  it('picks the server of a waiting request', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/requests?status=pending': [{ ...pendingReq, editable: true }],
+      'GET /api/requests?status=failed': [],
+      'GET /api/requests?status=removed': [],
+      'GET /api/requests?limit=50': [],
+      [`GET /api/requests/${pendingReq.id}/edit`]: {
+        id: pendingReq.id, kind: 'movie', title: 'The Matrix', seasons: null, episodes: null, quality_profile_id: 7,
+        root_folder: null, quality_profiles: [{ id: 7, name: 'Space saver' }], root_folders: ['/anime'],
+        default_quality_profile_id: 7, default_root_folder: '/anime', server: 'Radarr anime', rule: 'Anime movies', tags: [],
+        servers: [{ id: 1, name: 'Radarr' }, { id: 3, name: 'Radarr anime' }], server_id: null,
+      },
+      [`PATCH /api/requests/${pendingReq.id}`]: { ...pendingReq },
+    });
+    renderAt('/approvals');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Change The Matrix' }));
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Server' }), '1');
+    expect(screen.getByText("Save, then press Change again to pick that server's profile and folder.")).toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Quality profile' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(bodyOf(fetchMock, 'PATCH', `/api/requests/${pendingReq.id}`)).toEqual({
+      server_id: 1, quality_profile_id: null, root_folder: null,
+    }));
+  });
+});
+
+describe('On a media server only', () => {
+  it("offers no better copy for what only Plex has", async () => {
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/title/movie/603': {
+        kind: 'movie', tmdb_id: 603, title: 'The Matrix', original_title: null, year: 1999, tagline: null, overview: null,
+        poster: null, backdrop: null, genres: [], rating: null, votes: 0, tmdb_status: 'Released', trailer: null, imdb_id: null,
+        runtime: 136, certification: null, requestable: true, state: 'available', on_media_only: true, mine: false, joinable: false,
+        cast: [], crew: [],
+      },
+    });
+    renderAt('/title/movie/603');
+    expect(await screen.findByText('On the server')).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'More for The Matrix' }));
+    expect(screen.getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['Report a problem']);
+  });
+});
+
+describe('My alert apps', () => {
+  const choices = [
+    { event: 'request_approved', label: 'My request was approved' },
+    { event: 'request_ready', label: 'My request is ready' },
+  ];
+  const prefs = (channels) => ({
+    email: null, email_alerts: false, email_events: [], email_ready: false, push_devices: 0, browsers: 0,
+    push_events: [], choices, channels,
+    channel_kinds: [
+      { kind: 'telegram', label: 'Telegram', help: 'Start a chat with @family_bot in Telegram and send it /start.' },
+      { kind: 'pushover', label: 'Pushover', help: 'Your user key is at the top of pushover.net.', own_token: 'optional' },
+      { kind: 'ntfy', label: 'ntfy', help: 'Pick a long, odd topic name.', server: 'https://ntfy.sh' },
+    ],
+  });
+  const mine = {
+    id: 9, kind: 'telegram', name: 'Telegram', label: 'Telegram', url_hint: 'ID …6789', secret_set: false,
+    events: ['request_ready'], enabled: true, last_sent_at: null, last_ok: null, last_error: null,
+  };
+
+  it('adds Telegram with only an ID and tests it', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/account/alerts': prefs([]),
+      'POST /api/account/channels': () => reply(201, mine),
+      'POST /api/account/channels/9/test': {
+        ok: true, detail: 'Sent. Look in Telegram.', channel: { ...mine, last_sent_at: '2026-12-29T10:00:00Z', last_ok: true },
+      },
+    });
+    renderAt('/account');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Add an alert app' }));
+    const form = screen.getByRole('form', { name: 'Add an alert app' });
+    expect(within(form).getByText(/@family_bot/)).toBeInTheDocument();
+    expect(within(form).queryByLabelText(/token/i)).toBeNull();
+    await user.type(within(form).getByLabelText('Your Telegram ID'), '123456789');
+    await user.click(within(form).getByLabelText('My request was approved'));
+    await user.click(within(form).getByRole('button', { name: 'Save' }));
+    expect(bodyOf(fetchMock, 'POST', '/api/account/channels')).toEqual({
+      kind: 'telegram', url: '123456789', events: ['request_ready'],
+    });
+    const list = await screen.findByRole('list', { name: 'My alert apps' });
+    expect(within(list).getByText(/ID …6789/)).toBeInTheDocument();
+    await user.click(within(list).getByRole('button', { name: 'Send Telegram a test' }));
+    expect(await within(list).findByText('Sent. Look in Telegram.')).toBeInTheDocument();
+  });
+
+  it('asks for a Pushover token only as an extra', async () => {
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/account/alerts': prefs([]),
+    });
+    renderAt('/account');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Add an alert app' }));
+    const form = screen.getByRole('form', { name: 'Add an alert app' });
+    await user.selectOptions(within(form).getByLabelText('App'), 'pushover');
+    expect(within(form).getByLabelText(/Your application token \(optional: the server has one\)/)).toBeInTheDocument();
+    await user.selectOptions(within(form).getByLabelText('App'), 'ntfy');
+    expect(within(form).getByText('(on https://ntfy.sh)')).toBeInTheDocument();
+  });
+
+  it('is hidden when the server offers none', async () => {
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/account/alerts': { ...prefs([]), channel_kinds: [] },
+    });
+    renderAt('/account');
+    expect(await screen.findByText('Alerts in this browser')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'My alert apps' })).toBeNull();
+  });
+
+  it("lets admins set up people's alert apps without showing tokens", async () => {
+    const personal = {
+      on: true, telegram_set: false, telegram_name: null, pushover_set: false, ntfy_server: 'https://ntfy.sh',
+      discord_ready: false,
+    };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/webhooks': {
+        targets: [], kinds: ['discord'], events: [{ event: 'request_ready', label: 'A request is ready' }],
+        default_template: '{}', personal,
+      },
+      'PUT /api/settings/webhooks/personal': { ...personal, telegram_set: true, telegram_name: '@family_bot' },
+    });
+    renderAt('/settings/webhooks');
+    const user = userEvent.setup();
+    const form = await screen.findByRole('form', { name: "People's own alert apps" });
+    expect(within(form).getByText('Discord mentions need a Discord channel above.')).toBeInTheDocument();
+    await user.type(within(form).getByLabelText(/Telegram bot token/), '123456789:AAH-telegram-bot-token-0123456789abcdefgh');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'PUT', '/api/settings/webhooks/personal')).toEqual({
+      on: true, ntfy_server: 'https://ntfy.sh', telegram_token: '123456789:AAH-telegram-bot-token-0123456789abcdefgh',
+    }));
+    expect(await within(form).findByText('(saved: @family_bot)')).toBeInTheDocument();
+    expect(within(form).getByLabelText(/Telegram bot token/)).toHaveValue('');
+  });
+
+  it("removes a saved bot token at once, keeping the page's other changes", async () => {
+    const personal = {
+      on: true, telegram_set: true, telegram_name: '@family_bot', pushover_set: false, ntfy_server: 'https://ntfy.sh',
+      discord_ready: false,
+    };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/webhooks': {
+        targets: [], kinds: ['discord'], events: [{ event: 'request_ready', label: 'A request is ready' }],
+        default_template: '{}', personal,
+      },
+      'PUT /api/settings/webhooks/personal': (init) => reply(200, { ...personal, telegram_set: !('telegram_token' in JSON.parse(init.body)), telegram_name: null }),
+    });
+    renderAt('/settings/webhooks');
+    const user = userEvent.setup();
+    const form = await screen.findByRole('form', { name: "People's own alert apps" });
+    const ntfy = within(form).getByLabelText(/ntfy server/);
+    await user.clear(ntfy);
+    await user.type(ntfy, 'https://ntfy.example.org');
+    await user.click(within(form).getByRole('button', { name: 'Remove the bot' }));
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'PUT', '/api/settings/webhooks/personal')).toEqual({ telegram_token: '' }));
+    expect(within(form).getByLabelText(/ntfy server/)).toHaveValue('https://ntfy.example.org');
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled();
+  });
+});
+
+describe('Language and country', () => {
+  const movie = {
+    kind: 'movie', tmdb_id: 603, title: 'Matrix', original_title: 'The Matrix', year: 1999, date: '1999-03-30',
+    tagline: null, overview: 'Un hacker descubre cómo es el mundo de verdad.', poster: null, backdrop: null,
+    genres: [], rating: null, votes: 0, tmdb_status: 'Released', trailer: null, imdb_id: null, runtime: 136,
+    certification: 'R', requestable: true, state: 'none', mine: false, joinable: false, cast: [], crew: [],
+  };
+
+  it('shows where to watch in your country, crediting JustWatch', async () => {
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/title/movie/603': {
+        ...movie,
+        where_to_watch: {
+          region: 'DE', link: 'https://www.themoviedb.org/movie/603-the-matrix/watch?locale=DE',
+          stream: [{ id: 8, name: 'Netflix', logo: 'https://image.tmdb.org/t/p/w92/nf.jpg' }],
+          free: [], ads: [], rent: [{ id: 2, name: 'Apple TV', logo: null }], buy: [],
+        },
+      },
+    });
+    renderAt('/title/movie/603');
+    const region = await screen.findByRole('region', { name: 'Where to watch in Germany' });
+    expect(within(region).getByText('Netflix')).toBeInTheDocument();
+    expect(within(region).getByText('Rent')).toBeInTheDocument();
+    expect(within(region).queryByText('Buy')).toBeNull();
+    expect(within(region).getByText(/Streaming information from JustWatch/)).toBeInTheDocument();
+    expect(within(region).getByRole('link', { name: 'All the ways to watch' }))
+      .toHaveAttribute('href', 'https://www.themoviedb.org/movie/603-the-matrix/watch?locale=DE');
+  });
+
+  it('hides Where to watch when nothing is listed', async () => {
+    mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/title/movie/603': { ...movie, where_to_watch: null },
+    });
+    renderAt('/title/movie/603');
+    expect(await screen.findByRole('heading', { name: 'Matrix' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: /Where to watch/ })).toBeNull();
+  });
+
+  it('lets each person pick their own, or follow the server', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/account/place': {
+        language: null, region: null, server: { language: 'en-US', region: 'US' },
+        languages: ['en-US', 'es-ES', 'de-DE'], regions: ['US', 'DE', 'ES'],
+      },
+      'PUT /api/account/place': { ...kid, language: 'es-ES', region: 'ES' },
+    });
+    renderAt('/account');
+    const user = userEvent.setup();
+    const form = await screen.findByRole('form', { name: 'Language and country' });
+    expect(within(form).getByLabelText('Language')).toHaveDisplayValue("The server's: American English");
+    await user.selectOptions(within(form).getByLabelText('Language'), 'es-ES');
+    await user.selectOptions(within(form).getByLabelText('Country'), 'Spain');
+    await user.click(within(form).getByRole('button', { name: 'Save' }));
+    expect(await within(form).findByRole('status')).toHaveTextContent('Saved.');
+    expect(bodyOf(fetchMock, 'PUT', '/api/account/place')).toEqual({ language: 'es-ES', region: 'ES' });
+  });
+
+  it("sets the server's for everyone else", async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': {},
+      'GET /api/settings/tmdb': { key_set: true, language: 'en-US', region: 'US', languages: ['en-US', 'fr-CA'], regions: ['US', 'CA'] },
+      'GET /api/settings/photos': { badges: true },
+      'PUT /api/settings/tmdb/place': { key_set: true, language: 'fr-CA', region: 'CA' },
+    });
+    renderAt('/settings/connections');
+    const user = userEvent.setup();
+    const form = await screen.findByRole('form', { name: 'Language and country' });
+    await user.selectOptions(within(form).getByLabelText('Language'), 'fr-CA');
+    await user.selectOptions(within(form).getByLabelText('Country'), 'CA');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await within(form).findByRole('status')).toHaveTextContent('Everyone who hasn');
+    expect(bodyOf(fetchMock, 'PUT', '/api/settings/tmdb/place')).toEqual({ language: 'fr-CA', region: 'CA' });
+  });
+});
+
+describe('Music', () => {
+  const LONG = { timeout: 3000 };
+  const ARTIST = 'a74b1b7f-71a5-4011-9441-d0b5e4122711';
+  const KEEPERS = '1b022e01-4da6-387b-8658-8678046e4cef';
+  const OLD_LIGHT = '2c133f12-5eb7-498c-9769-9789157f5d0f';
+  const BELL = '3d244023-6fc8-4a9d-a87a-a89a268a6e10';
+  const album = (id, title, extra = {}) => ({
+    kind: 'music', scope: 'album', provider: 'musicbrainz', foreign_id: id, title, artist: 'The Lanterns', artist_id: ARTIST,
+    year: 2019, date: '2019-05-01', type: 'Album', secondary: [], group: 'album', poster: null, tracks_have: 0,
+    tracks_total: 10, state: 'none', in_lidarr: false, mine: false, joinable: false, ...extra,
+  });
+  const lanterns = {
+    kind: 'music', scope: 'artist', foreign_id: ARTIST, title: 'The Lanterns', disambiguation: 'folk band from Leeds',
+    type: 'Group', overview: 'A folk band.', genres: ['folk', 'indie'], poster: null, in_lidarr: false,
+  };
+
+  it('finds artists and albums, and asks for an album', async () => {
+    let looks = 0;
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['music'] },
+      'GET /api/searches': [],
+      'GET /api/search?kind=music&q=lantern&keep=false': () => {
+        looks += 1;
+        return reply(200, [
+          lanterns,
+          album(KEEPERS, 'Keepers', looks > 1 ? { mine: true } : {}),
+          album(OLD_LIGHT, 'Old Light', { state: 'partial', tracks_have: 3, tracks_total: 10, year: 2015 }),
+          album(BELL, 'The Drowned Bell', { state: 'available', tracks_have: 9, tracks_total: 9, year: 2021 }),
+        ]);
+      },
+      'POST /api/searches': () => reply(204),
+      'POST /api/requests': () => reply(201, { id: 5, kind: 'music', title: 'Keepers', status: 'pending' }),
+    });
+    renderAt('/search');
+    const filters = await screen.findByRole('group', { name: 'What to search' });
+    expect(within(filters).getAllByRole('button').map((b) => b.textContent)).toEqual(['All', 'Music']);
+    expect(screen.getByLabelText('Search')).toHaveAttribute('placeholder', 'Find an artist or album');
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText('Search'), 'lantern');
+    const open = await screen.findByRole('link', { name: 'See the albums of The Lanterns' }, LONG);
+    expect(open).toHaveAttribute('href', `/music/artist/${ARTIST}`);
+    expect(screen.getByText('folk band from Leeds · folk, indie')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Keepers' })).toHaveAttribute('href', `/music/album/${KEEPERS}`);
+    expect(screen.getByText('by The Lanterns · 2019 · Album')).toBeInTheDocument();
+    // Some tracks here: it can still be asked for, for the rest.
+    expect(screen.getByText('by The Lanterns · 2015 · Album · 3 of 10 tracks')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Request Old Light' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Request The Drowned Bell' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Request Keepers' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Keepers is requested and waits for approval.');
+    expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({ kind: 'music', foreign_id: KEEPERS });
+    // Asked: it comes back as yours.
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Request Keepers' })).toBeNull());
+  });
+
+  const page = (extra = {}) => ({
+    ...lanterns,
+    groups: [
+      { type: 'album', albums: [album(KEEPERS, 'Keepers'), album(OLD_LIGHT, 'Old Light', { state: 'available', tracks_have: 10 })] },
+      { type: 'ep', albums: [album(BELL, 'The Drowned Bell', { type: 'EP', group: 'ep', joinable: true })] },
+    ],
+    album_count: 3, missing: 2, note: null, source: 'musicbrainz', ...extra,
+  });
+
+  it("asks for all of an artist's albums, and new ones too", async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['music'] },
+      [`GET /api/music/artist/${ARTIST}`]: page(),
+      'POST /api/requests/music': () =>
+        reply(201, { requests: [{ id: 8, kind: 'music', title: 'Keepers', status: 'pending' }], joined: 1, skipped: ['Old Light'] }),
+    });
+    renderAt(`/music/artist/${ARTIST}`);
+    expect(await screen.findByRole('heading', { name: 'The Lanterns' })).toBeInTheDocument();
+    expect(screen.getByText('3 albums · 2 not on the server')).toBeInTheDocument();
+    expect(screen.getByText('Albums come from MusicBrainz.')).toBeInTheDocument();
+    const albums = screen.getByRole('region', { name: 'Albums' });
+    expect(within(albums).getByText('On the server')).toBeInTheDocument();
+    const eps = screen.getByRole('region', { name: 'EPs' });
+    expect(within(eps).getByRole('button', { name: 'Notify me about The Drowned Bell' })).toBeInTheDocument();
+    const user = userEvent.setup();
+    // One row of actions: Request all, Select, MusicBrainz and the "…" menu.
+    expect(screen.getByRole('link', { name: 'The Lanterns on MusicBrainz' })).toHaveAttribute('href', `https://musicbrainz.org/artist/${ARTIST}`);
+    // Request all asks first, starting on All albums. It counts the one
+    // missing and the one someone else asked for (joined).
+    const all = screen.getByRole('button', { name: 'Request all (2)' });
+    await user.click(all);
+    expect(screen.getByText('Request 2 albums by The Lanterns?')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'All albums' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'All albums' })).toHaveFocus();
+    await user.click(screen.getByRole('radio', { name: 'All albums and new ones' }));
+    expect(screen.getByText('Request 2 albums by The Lanterns, and new ones as they come out?')).toBeInTheDocument();
+    // Esc backs out, back to Request all; nothing is asked.
+    await user.keyboard('{Escape}');
+    expect(screen.queryByText('Request 2 albums by The Lanterns, and new ones as they come out?')).toBeNull();
+    await vi.waitFor(() => expect(all).toHaveFocus());
+    await user.click(all);
+    await user.click(screen.getByRole('button', { name: 'Yes, request 2' }));
+    // How it went: a toast.
+    expect(await within(screen.getByTestId('toasts-done')).findByText(
+      "Keepers requested. It waits for approval. You're on the list for 1 album someone else asked for. 1 was already on the server or yours.",
+    )).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/requests/music')).toEqual({ artist_id: ARTIST, new_albums: true });
+  });
+
+  it("ticks some of an artist's albums and asks for just those", async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['music'] },
+      [`GET /api/music/artist/${ARTIST}`]: page({ source: 'lidarr', in_lidarr: true }),
+      'POST /api/requests/music': () =>
+        reply(201, { requests: [{ id: 9, kind: 'music', title: 'Keepers', status: 'approved' }], joined: 0, skipped: [] }),
+    });
+    renderAt(`/music/artist/${ARTIST}`);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Select' }));
+    // Focus goes to the first album that can be ticked.
+    await vi.waitFor(() => expect(screen.getByLabelText('Select Keepers')).toHaveFocus());
+    expect(screen.queryByText('Albums come from MusicBrainz.')).toBeNull();
+    // Only albums nobody asked for can be ticked.
+    expect(screen.getByLabelText('Select The Drowned Bell')).toBeDisabled();
+    await user.click(screen.getByLabelText('Select Keepers'));
+    expect(screen.getByText('1 album selected')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Request selected (1)' }));
+    expect(await within(screen.getByTestId('toasts-done')).findByText('Keepers requested and on the way.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/requests/music')).toEqual({ artist_id: ARTIST, albums: [KEEPERS], new_albums: false });
+  });
+
+  it("shows an album's tracks by disc, with what's on the server, and asks for it", async () => {
+    const track = (disc, number, title, length, here = false) => ({ disc, number, title, length, here });
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': { ...status({ ...kid, rights: { report: false } }), kinds: ['music'] },
+      [`GET /api/music/album/${KEEPERS}`]: {
+        ...album(KEEPERS, 'Keepers', { state: 'partial', tracks_have: 2, tracks_total: 3, in_lidarr: true, secondary: ['Live'] }),
+        overview: null, note: null, source: 'lidarr', badge: null,
+        tracks: [track(1, 1, 'Harbour', 187, true), track(1, 2, 'Lamplight', 245, true), track(2, 1, 'Tide Song', 3725)],
+      },
+      'POST /api/requests': () => reply(201, { id: 6, kind: 'music', title: 'Keepers', status: 'approved' }),
+    });
+    renderAt(`/music/album/${KEEPERS}`);
+    expect(await screen.findByRole('heading', { name: 'Keepers' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'The Lanterns' })).toHaveAttribute('href', `/music/artist/${ARTIST}`);
+    expect(screen.getByText('2019 · Album · Live · 3 tracks · 1:09:17')).toBeInTheDocument();
+    expect(screen.getByText('2 of 3 tracks')).toBeInTheDocument();
+    const one = screen.getByRole('region', { name: 'Disc 1' });
+    expect(within(one).getByText('3:07')).toBeInTheDocument();
+    expect(within(one).getAllByRole('img', { name: 'On the server' })).toHaveLength(2);
+    const two = screen.getByRole('region', { name: 'Disc 2' });
+    expect(within(two).getByText('1:02:05')).toBeInTheDocument();
+    expect(within(two).queryByRole('img', { name: 'On the server' })).toBeNull();
+    // One row: Request, MusicBrainz, and no "…" menu (nothing else for this profile).
+    expect(screen.getByRole('link', { name: 'Keepers on MusicBrainz' })).toHaveAttribute('href', `https://musicbrainz.org/release-group/${KEEPERS}`);
+    expect(screen.queryByRole('button', { name: 'More for Keepers' })).toBeNull();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Request Keepers' }));
+    expect(await within(screen.getByTestId('toasts-done')).findByText('Keepers is requested and on its way.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({ kind: 'music', foreign_id: KEEPERS });
+  });
+
+  it('says which media server has an album, with a link that plays it there', async () => {
+    const play = { on: 'plex', name: 'Plex', verb: 'play', url: 'https://app.plex.tv/desktop/#!/server/srv/details?key=%2Flibrary%2Fmetadata%2F501' };
+    mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['music'] },
+      [`GET /api/music/album/${KEEPERS}`]: {
+        ...album(KEEPERS, 'Keepers', { state: 'available', on: 'Plex', play }),
+        overview: null, note: null, source: 'musicbrainz', badge: null, tracks: [],
+      },
+    });
+    renderAt(`/music/album/${KEEPERS}`);
+    expect(await screen.findByRole('heading', { name: 'Keepers' })).toBeInTheDocument();
+    // The line under the title, and where Request would be.
+    expect(screen.getAllByText('On Plex')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Request Keepers' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Play on Plex: Keepers' })).toHaveAttribute('href', play.url);
+  });
+
+  it('reports a problem with an album on the server, from the "…" menu', async () => {
+    const musicTypes = [
+      reason('play', "Won't play or open", { music: "Won't play, or stops partway" }),
+      reason('wrong', 'Wrong file', { music: 'Wrong album' }),
+      reason('tracks', 'Missing tracks', { music: 'Missing tracks' }),
+      reason('other', 'Something else', { music: 'Something else' }, true),
+    ];
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['music'] },
+      [`GET /api/music/album/${KEEPERS}`]: {
+        ...album(KEEPERS, 'Keepers', { state: 'partial', tracks_have: 7, tracks_total: 10, in_lidarr: true }),
+        overview: null, note: null, source: 'lidarr', badge: null, tracks: [],
+      },
+      'GET /api/problems/types': musicTypes,
+      'POST /api/problems': () => reply(201, { id: 12, status: 'open' }),
+    });
+    renderAt(`/music/album/${KEEPERS}`);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'More for Keepers' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Report a problem' }));
+    const reasons = await screen.findByRole('group', { name: "What's wrong with Keepers?" });
+    expect(within(reasons).getAllByRole('radio').map((r) => r.closest('label').textContent)).toEqual([
+      "Won't play, or stops partway", 'Wrong album', 'Missing tracks', 'Other: type your own',
+    ]);
+    // An album has no "when does it happen" time.
+    expect(screen.queryByLabelText(/When does it happen/)).toBeNull();
+    await user.click(within(reasons).getByLabelText('Missing tracks'));
+    await user.click(screen.getByRole('button', { name: 'Send report' }));
+    expect(await within(screen.getByTestId('toasts-done')).findByText('Thanks. An admin will look at it.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/problems')).toEqual({
+      kind: 'music', provider: 'musicbrainz', foreign_id: KEEPERS, type: 'tracks', note: null,
+    });
+    expect(screen.queryByRole('group', { name: "What's wrong with Keepers?" })).toBeNull();
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'More for Keepers' })).toHaveFocus());
+  });
+
+  it("doesn't offer a report for an album that's only on a media server", async () => {
+    mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['music'] },
+      [`GET /api/music/album/${KEEPERS}`]: {
+        ...album(KEEPERS, 'Keepers', { state: 'available', on: 'Plex' }),
+        overview: null, note: null, source: 'musicbrainz', badge: null, tracks: [],
+      },
+    });
+    renderAt(`/music/album/${KEEPERS}`);
+    expect(await screen.findByRole('heading', { name: 'Keepers' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'More for Keepers' })).toBeNull();
+  });
+
+  it('lets admins search again for the missing tracks of an album', async () => {
+    const tracks = {
+      id: 14, kind: 'music', title: 'Keepers', author: 'The Lanterns', year: 2019, poster: null, type: 'tracks',
+      type_label: 'Missing tracks', note: null, answer: null, status: 'open', status_label: 'Open', user_id: 2,
+      user: 'kid', resolved_by: null, created_at: '2026-12-10T18:00:00+00:00', resolved_at: null, at_time: null,
+      season: null, episode: null, where: null, fix: null, fix_at: null, fix_detail: null,
+      can_fix: { replace: true, search: true, why: null },
+    };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/problems?status=open': [tracks],
+      'GET /api/problems/14/files': { files: [], missing_only: true },
+      'POST /api/problems/14/search': () => reply(200, { ...tracks, fix: 'search', status: 'working' }),
+    });
+    renderAt('/problems');
+    const user = userEvent.setup();
+    const row = (await screen.findByText('Keepers by The Lanterns (2019)')).closest('li');
+    expect(within(row).getByText(/Album · Missing tracks/)).toBeInTheDocument();
+    await user.click(within(row).getByRole('button', { name: 'Search again' }));
+    expect(await within(row).findByRole('group', { name: 'Are you sure?' })).toHaveTextContent(
+      'Search for the missing tracks of Keepers?',
+    );
+    await user.click(within(row).getByRole('button', { name: 'Yes, search' }));
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([u, i]) => u === '/api/problems/14/search' && i.method === 'POST')).toBe(true));
+  });
+
+  it("lists Lidarr's other copies of an album, and says which is a whole discography", async () => {
+    const bad = {
+      id: 15, kind: 'music', title: 'Keepers', author: 'The Lanterns', year: 2019, poster: null, type: 'quality',
+      type_label: 'Bad quality', note: null, answer: null, status: 'open', status_label: 'Open', user_id: 2,
+      user: 'kid', resolved_by: null, created_at: '2026-12-10T18:00:00+00:00', resolved_at: null, at_time: null,
+      season: null, episode: null, where: null, fix: null, fix_at: null, fix_detail: null,
+      can_fix: { replace: true, search: true, why: null },
+    };
+    const copy = (guid, title, extra = {}) => ({
+      guid, indexer_id: 3, indexer: 'Tracker', title, quality: 'FLAC', size: 300_000_000, languages: [], seeders: 9,
+      leechers: 1, protocol: 'torrent', age_days: 2, full_season: false, discography: false, rejected: false, rejections: [], ...extra,
+    });
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/problems?status=open': [bad],
+      'GET /api/problems/15/files': { files: ['01 - Harbour.mp3'], missing_only: false },
+      'GET /api/problems/15/releases': [
+        copy('g-1', 'The.Lanterns.Keepers.FLAC'),
+        copy('g-2', 'The.Lanterns.Discography.FLAC', { discography: true, rejected: true, rejections: ['Not wanted in profile'] }),
+      ],
+    });
+    renderAt('/problems');
+    const user = userEvent.setup();
+    const row = (await screen.findByText('Keepers by The Lanterns (2019)')).closest('li');
+    await user.click(within(row).getByRole('button', { name: 'Pick a replacement' }));
+    const list = await screen.findByRole('list', { name: 'Copies of Keepers' });
+    expect(within(list).getByText(/· Whole discography$/)).toBeInTheDocument();
+    expect(within(list).getByText('Lidarr would skip it: Not wanted in profile')).toBeInTheDocument();
+  });
+
+  const RIGHTS = { approve: true, see_others: true, report: true, better: true, free: true, along: true, advanced: true };
+  const keepersPage = { ...album(KEEPERS, 'Keepers'), overview: null, note: null, source: 'lidarr', badge: null, tracks: [] };
+
+  it('opens Request options from the "…" menu, and closes the menu with Esc', async () => {
+    mockFetch({
+      'GET /api/auth/status': { ...status({ ...boss, rights: RIGHTS }), kinds: ['music'] },
+      [`GET /api/music/album/${KEEPERS}`]: keepersPage,
+      'GET /api/requests/people': { people: [{ id: 2, name: 'kid', kinds: ['music'] }] },
+      'GET /api/requests/where?kind=music': {
+        servers: [{ id: 1, name: 'Lidarr' }], server_id: 1, quality_profiles: [], root_folders: [],
+        default_quality_profile_id: null, default_root_folder: null,
+      },
+    });
+    renderAt(`/music/album/${KEEPERS}`);
+    const user = userEvent.setup();
+    const more = await screen.findByRole('button', { name: 'More for Keepers' });
+    expect(screen.queryByRole('button', { name: 'Request options…' })).toBeNull();
+    await user.click(more);
+    expect(more).toHaveAttribute('aria-expanded', 'true');
+    const item = screen.getByRole('menuitem', { name: 'Request options…' });
+    expect(item).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(more).toHaveFocus();
+    await user.click(more);
+    await user.click(screen.getByRole('menuitem', { name: 'Request options…' }));
+    const box = await screen.findByRole('group', { name: 'Request options' });
+    // Focus goes into the box; Esc closes it and goes back to the menu.
+    await vi.waitFor(() => expect(box).toHaveFocus());
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('group', { name: 'Request options' })).toBeNull();
+    await vi.waitFor(() => expect(more).toHaveFocus());
+    // From the menu, it opens and hides again.
+    await user.click(more);
+    await user.click(screen.getByRole('menuitem', { name: 'Request options…' }));
+    expect(await screen.findByRole('group', { name: 'Request options' })).toBeInTheDocument();
+    await user.click(more);
+    await user.click(screen.getByRole('menuitem', { name: 'Hide request options' }));
+    expect(screen.queryByRole('group', { name: 'Request options' })).toBeNull();
+  });
+
+  it("says in an error toast when a request was saved but Lidarr didn't take it", async () => {
+    mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['music'] },
+      [`GET /api/music/album/${KEEPERS}`]: keepersPage,
+      'POST /api/requests': () => reply(201, { id: 6, kind: 'music', title: 'Keepers', status: 'failed', error: 'Lidarr is down' }),
+    });
+    renderAt(`/music/album/${KEEPERS}`);
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Request Keepers' }));
+    const failed = screen.getByTestId('toasts-failed');
+    expect(await within(failed).findByText(/Keepers/)).toBeInTheDocument();
+    expect(within(screen.getByTestId('toasts-done')).queryByText(/Keepers/)).toBeNull();
+  });
+
+  it('keeps errors when newer done toasts push out older ones', async () => {
+    function Buttons() {
+      const toast = useToast();
+      return (
+        <>
+          <button type="button" onClick={() => toast.failed('It broke')}>Break</button>
+          <button type="button" onClick={() => toast.done(`Done ${Math.random()}`)}>Done</button>
+        </>
+      );
+    }
+    render(<Toasts><Buttons /></Toasts>);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Break' }));
+    for (let i = 0; i < 4; i += 1) await user.click(screen.getByRole('button', { name: 'Done' }));
+    expect(within(screen.getByTestId('toasts-failed')).getByText('It broke')).toBeInTheDocument();
+    expect(within(screen.getByTestId('toasts-done')).getAllByText(/Done/)).toHaveLength(3);
+  });
+
+  it('shows placeholders while loading, then a problem card with Try again', async () => {
+    let calls = 0;
+    mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['music'] },
+      [`GET /api/music/album/${KEEPERS}`]: () => {
+        calls += 1;
+        return calls === 1 ? reply(502, { detail: "Lidarr didn't answer. Check that it's running." }) : reply(200, keepersPage);
+      },
+    });
+    renderAt(`/music/album/${KEEPERS}`);
+    expect(await screen.findByRole('heading', { name: "Couldn't load this album" })).toBeInTheDocument();
+    expect(screen.getByText("Lidarr didn't answer. Check that it's running.")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Show details' }));
+    expect(screen.getByText(`HTTP 502 · /api/music/album/${KEEPERS}`)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('heading', { name: 'Keepers' })).toBeInTheDocument();
+  });
+
+  it('says where to connect Lidarr when music is not set up, and when a profile cannot open it', async () => {
+    mockFetch({ 'GET /api/auth/status': { ...status(boss), kinds: ['movie'] } });
+    const { unmount } = renderAt(`/music/artist/${ARTIST}`);
+    expect(await screen.findByRole('heading', { name: 'Music needs Lidarr' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Connect Lidarr' })).toHaveAttribute('href', '/settings/connections#lidarr');
+    unmount();
+    mockFetch({ 'GET /api/auth/status': { ...status(kid), kinds: ['movie'] } });
+    const second = renderAt(`/music/album/${KEEPERS}`);
+    expect(await screen.findByText('An admin connects Lidarr first.')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Connect Lidarr' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Go home' })).toHaveAttribute('href', '/');
+    second.unmount();
+    mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['music'] },
+      [`GET /api/music/album/${KEEPERS}`]: () => reply(403, { detail: "Your account can't ask for music." }),
+    });
+    renderAt(`/music/album/${KEEPERS}`);
+    expect(await screen.findByRole('heading', { name: "You can't open this page" })).toBeInTheDocument();
+    expect(screen.getByText("Your account can't ask for music.")).toBeInTheDocument();
+  });
+
+  it('keeps a failed request in a toast until it is closed', async () => {
+    mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['music'] },
+      [`GET /api/music/artist/${ARTIST}`]: page(),
+      'POST /api/requests': () => reply(429, { detail: "You've reached your Music limit." }),
+    });
+    renderAt(`/music/artist/${ARTIST}`);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Request Keepers' }));
+    const failed = screen.getByTestId('toasts-failed');
+    expect(await within(failed).findByText("You've reached your Music limit.")).toBeInTheDocument();
+    await user.click(within(failed).getByRole('button', { name: 'Close' }));
+    expect(within(failed).queryByText("You've reached your Music limit.")).toBeNull();
+  });
+
+  it('says so when nothing is missing, with Show all', async () => {
+    const here = album(OLD_LIGHT, 'Old Light', { state: 'available', tracks_have: 10 });
+    mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['music'] },
+      [`GET /api/music/artist/${ARTIST}`]: page({ groups: [{ type: 'album', albums: [here] }], album_count: 1, missing: 0 }),
+    });
+    renderAt(`/music/artist/${ARTIST}`);
+    const user = userEvent.setup();
+    // Nothing to ask for: no Request all or Select.
+    expect(await screen.findByRole('heading', { name: 'The Lanterns' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Request all/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Select' })).toBeNull();
+    await user.click(screen.getByRole('switch', { name: 'Only missing' }));
+    expect(screen.getByText('Everything by The Lanterns is on the server or requested.')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Albums' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Show all' }));
+    expect(screen.getByRole('region', { name: 'Albums' })).toBeInTheDocument();
+  });
+
+  it('reports a problem with an album on My requests', async () => {
+    const music = { ...pendingReq, id: 9, kind: 'music', title: 'Keepers', status: 'available', available_at: '2026-12-29T20:00:00+00:00' };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(kid),
+      [MINE]: minePage([music]),
+      'GET /api/problems/types': [reason('wrong', 'Wrong file', { music: 'Wrong album' }), reason('other', 'Something else', { music: 'Something else' }, true)],
+      'POST /api/problems': () => reply(201, { id: 13, status: 'open' }),
+    });
+    renderAt('/requests');
+    const user = userEvent.setup();
+    const row = (await screen.findByText(/Keepers/)).closest('li');
+    await user.click(within(row).getByRole('button', { name: 'Report a problem' }));
+    const reasons = await within(row).findByRole('group', { name: "What's wrong with Keepers?" });
+    await user.click(within(reasons).getByLabelText('Wrong album'));
+    await user.click(within(row).getByRole('button', { name: 'Send report' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Thanks. An admin will look at it.');
+    expect(bodyOf(fetchMock, 'POST', '/api/problems')).toEqual({ request_id: 9, type: 'wrong', note: null });
+  });
+
+  it('connects Lidarr with a metadata profile, and turns MusicBrainz and ListenBrainz off', async () => {
+    const listenBrainz = {
+      on: true,
+      list: { at: new Date(Date.now() - 3 * 3600_000).toISOString(), albums: 100, shown: true },
+      problem: { what: 'browser_check', at: new Date().toISOString(), again_at: new Date(Date.now() + 6 * 3600_000).toISOString() },
+    };
+    const none = { url: null, root_folder: null, quality_profile_id: null, api_key_set: false, ready: false };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': { lidarr: none },
+      'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
+      'POST /api/settings/services/lidarr/test': {
+        version: '2.9.6',
+        root_folders: [{ path: '/music', free_space: 1 }],
+        quality_profiles: [{ id: 4, name: 'Lossless' }],
+        metadata_profiles: [{ id: 1, name: 'Standard' }, { id: 2, name: 'Albums only' }],
+      },
+      'PUT /api/settings/services/lidarr': {
+        url: 'http://192.168.1.10:8686', root_folder: '/music', quality_profile_id: 4, quality_profile_name: 'Lossless',
+        metadata_profile_id: 2, metadata_profile_name: 'Albums only', tags: [], tag_requester: false, api_key_set: true, ready: true,
+      },
+      'GET /api/settings/musicbrainz': { on: true },
+      'PUT /api/settings/musicbrainz': (init) => reply(200, JSON.parse(init.body)),
+      'GET /api/settings/listenbrainz': listenBrainz,
+      // Saving answers as reading does: the whole card.
+      'PUT /api/settings/listenbrainz': (init) => reply(200, { ...listenBrainz, on: JSON.parse(init.body).on }),
+    });
+    renderAt('/settings/connections');
+    const user = userEvent.setup();
+    expect(await screen.findByText(/Requested albums go to Lidarr. Its API key is under Settings, General in Lidarr./)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Set up Lidarr' }));
+    await user.type(screen.getByLabelText('Lidarr address'), 'http://192.168.1.10:8686');
+    await user.type(screen.getByLabelText('Lidarr API key'), 'pasted-key');
+    await user.click(screen.getByRole('button', { name: 'Test' }));
+    expect(await screen.findByText('Connected to Lidarr 2.9.6.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Lidarr metadata profile')).toHaveValue('1');
+    await user.selectOptions(screen.getByLabelText('Lidarr metadata profile'), '2');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Saved.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'PUT', '/api/settings/services/lidarr')).toEqual({
+      url: 'http://192.168.1.10:8686', api_key: 'pasted-key', root_folder: '/music', quality_profile_id: 4,
+      metadata_profile_id: 2, tags: [], tag_requester: false,
+    });
+    expect(screen.getByText('Albums only')).toBeInTheDocument();
+    // Another Lidarr can be added, but not a 4K one.
+    expect(screen.getByRole('button', { name: 'Add another Lidarr' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add a 4K Lidarr' })).toBeNull();
+    const lookUp = await screen.findByRole('switch', { name: 'Look up artists and albums on MusicBrainz' });
+    expect(lookUp).toBeChecked();
+    await user.click(lookUp);
+    expect(await screen.findByText(/Off: an artist's page lists only what Lidarr's album search finds/)).toBeInTheDocument();
+    // Popular albums from ListenBrainz have their own switch, and what came of the last ask.
+    const popular = await screen.findByRole('switch', { name: 'Show popular albums from ListenBrainz' });
+    expect(popular).toBeChecked();
+    expect(screen.getByText('Last list: 3 hours ago, 100 albums.')).toBeInTheDocument();
+    expect(screen.getByText(/^ListenBrainz asked for a browser check, so there's no new list this time\. Requestarr asks again after /)).toBeInTheDocument();
+    await user.click(popular);
+    expect(screen.getByText("Off: ListenBrainz is never asked, and Discover's Music tab has no Popular albums.")).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'PUT', '/api/settings/musicbrainz')).toEqual({ on: false }));
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'PUT', '/api/settings/listenbrainz')).toEqual({ on: false }));
+    // Back on: the card still shows the last list and why there's no newer one.
+    await user.click(await screen.findByRole('switch', { name: 'Show popular albums from ListenBrainz' }));
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    const saves = () => fetchMock.mock.calls.filter(([u, i]) => u === '/api/settings/listenbrainz' && i?.method === 'PUT');
+    await vi.waitFor(() => expect(saves().map(([, i]) => JSON.parse(i.body))).toEqual([{ on: false }, { on: true }]));
+    expect(await screen.findByText('Last list: 3 hours ago, 100 albums.')).toBeInTheDocument();
+    expect(screen.getByText(/^ListenBrainz asked for a browser check, so there's no new list this time\./)).toBeInTheDocument();
+  });
+
+  it("shows an artist's albums asked for together as one row in Approvals", async () => {
+    const asked = (id, title) => ({
+      id, kind: 'music', title, author: 'The Lanterns', provider: 'musicbrainz', foreign_id: id === 1 ? KEEPERS : OLD_LIGHT,
+      status: 'pending', user: 'kid', error: null, batch: 'def456def456', batch_label: '2 albums by The Lanterns',
+      created_at: '2026-12-29T10:00:00Z', formats: [],
+    });
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/requests?status=pending': [asked(1, 'Keepers'), asked(2, 'Old Light')],
+      'GET /api/requests?status=failed': [],
+      'GET /api/requests?status=removed': [],
+      'GET /api/requests?limit=50': [],
+    });
+    renderAt('/approvals');
+    expect(await screen.findByText('2 albums by The Lanterns')).toBeInTheDocument();
+    expect(screen.getByText('2 albums')).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Show the albums' }));
+    expect(screen.getByRole('link', { name: 'Keepers by The Lanterns' })).toHaveAttribute('href', `/music/album/${KEEPERS}`);
+    expect(screen.getByRole('button', { name: 'Hide the albums' })).toBeInTheDocument();
+  });
+});
+
+describe('A page that breaks', () => {
+  function Broken() {
+    throw new Error('Cannot read properties of undefined');
+  }
+
+  it("shows the app's own page with Reload and Go home, never a stack", async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const router = createMemoryRouter([{ path: '*', element: <Broken />, errorElement: <Crashed /> }]);
+      render(<RouterProvider router={router} />);
+      expect(await screen.findByRole('heading', { level: 1, name: 'Something went wrong' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Go home' })).toHaveAttribute('href', '/');
+      expect(screen.queryByText(/Cannot read properties/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/at Broken/)).not.toBeInTheDocument();
+      await userEvent.setup().click(screen.getByRole('button', { name: 'Show details' }));
+      expect(screen.getByText('Cannot read properties of undefined')).toBeInTheDocument();
+      expect(screen.queryByText(/Unexpected Application Error/)).not.toBeInTheDocument();
+    } finally {
+      quiet.mockRestore();
+    }
+  });
+});
+
+describe('Manga', () => {
+  const LONG = { timeout: 3000 };
+  const series = (id, title, extra = {}) => ({
+    kind: 'manga', provider: 'anilist', foreign_id: id, title, year: 2015, poster: null, author: 'Mira Sato',
+    authors: ['Mira Sato'], overview: 'A quiet story.', volumes: 3, status_word: 'FINISHED', have: 0,
+    in_bindarr: false, requested: false, state: 'none', ...extra,
+  });
+
+  it('finds a manga series and asks for it', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['manga'] },
+      'GET /api/searches': [],
+      'GET /api/search?kind=manga&q=harbor&keep=false': [
+        series('101', 'Harbor Lights'),
+        series('102', 'Harbor Ferry', { state: 'requested', in_bindarr: true, have: 1, volumes: 4 }),
+      ],
+      'POST /api/searches': () => reply(204),
+      'POST /api/requests': () => reply(201, { id: 5, kind: 'manga', title: 'Harbor Lights', status: 'pending' }),
+    });
+    renderAt('/search');
+    const filters = await screen.findByRole('group', { name: 'What to search' });
+    expect(within(filters).getAllByRole('button').map((b) => b.textContent)).toEqual(['All', 'Manga']);
+    expect(screen.getByLabelText('Search')).toHaveAttribute('placeholder', 'Find a manga series');
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText('Search'), 'harbor');
+    expect(await screen.findByText('by Mira Sato · 2015 · 3 volumes', {}, LONG)).toBeInTheDocument();
+    // Partly on the server: how much, and no button (it's Bindarr's already).
+    expect(screen.getByText('by Mira Sato · 2015 · 4 volumes · 1 on the server')).toBeInTheDocument();
+    const ferry = screen.getByRole('heading', { name: 'Harbor Ferry' }).closest('li');
+    expect(within(ferry).queryByRole('button', { name: 'Request' })).toBeNull();
+    expect(within(ferry).getByText('Requested')).toBeInTheDocument();
+    const lights = screen.getByRole('heading', { name: 'Harbor Lights' }).closest('li');
+    expect(within(lights).getByRole('img', { name: 'Manga' })).toBeInTheDocument();
+    await user.click(within(lights).getByRole('button', { name: 'Request' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Harbor Lights is requested and waits for approval.');
+    expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({ kind: 'manga', provider: 'anilist', foreign_id: '101' });
+  });
+
+  it("says when Bindarr can't ask for manga yet", async () => {
+    mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['manga'] },
+      'GET /api/searches': [],
+      'GET /api/search?kind=manga&q=harbor&keep=false': () => reply(502, { detail: "Manga can't be asked for yet." }),
+      'POST /api/searches': () => reply(204),
+    });
+    renderAt('/search');
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('Search'), 'harbor');
+    expect(await screen.findByText(/Manga can't be asked for yet\./, {}, LONG)).toBeInTheDocument();
   });
 });

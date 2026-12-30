@@ -21,8 +21,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import KIND_BOOK, KIND_GAME, OPEN_STATUSES, STATUS_DOWNLOADING, MediaRequest
-from . import config
+from . import config, search_cache
 from .arr import BOOK_FORMATS, GAME_ACTIVE, Arcadarr, ArrError, _year, book_result, game_result
+from .words import say, tr
 
 OPEN = OPEN_STATUSES
 MAX_RESULTS = 20
@@ -132,7 +133,9 @@ def _game_state(db: Session, r: dict) -> dict:
 
 def search_books(db: Session, term: str) -> list[dict]:
     with config.client_for(db, "bindarr") as bindarr:
-        raw = bindarr.search(term)[:MAX_RESULTS]
+        raw = search_cache.fetch(
+            "book", (search_cache.words(term), bindarr.url), lambda: bindarr.search(term)[:MAX_RESULTS]
+        )
     out = []
     for item in raw:
         remember_book(item)
@@ -143,7 +146,9 @@ def search_books(db: Session, term: str) -> list[dict]:
 def search_games(db: Session, term: str, platform: str | None = None) -> list[dict]:
     with config.client_for(db, "arcadarr") as arc:
         known = platforms(arc)
-        data = arc.search(term, platform)
+        data = search_cache.fetch(
+            "game", (search_cache.words(term), platform or "", arc.url), lambda: arc.search(term, platform)
+        )
     names = {p["slug"]: p["name"] for p in known}
     by_id = {p["id"]: p for p in known if p.get("id") is not None}
     out: list[dict] = []
@@ -198,10 +203,10 @@ def platform_list(db: Session) -> list[dict]:
 def book_request(db: Session, provider: str | None, foreign_id: str | None, formats) -> tuple[dict, int]:
     """The new request's fields and how many books it counts as."""
     if not provider or not foreign_id:
-        raise CatalogProblem("Which book? (provider and foreign_id are missing)", 422)
+        raise CatalogProblem(tr("Which book? (provider and foreign_id are missing)"), 422)
     asked = [f for f in BOOK_FORMATS if f in set(formats or [])]
     if not asked:
-        raise CatalogProblem("Pick ebook, audiobook or both.", 422)
+        raise CatalogProblem(tr("Pick ebook, audiobook or both."), 422)
     with config.client_for(db, "bindarr") as bindarr:
         try:
             found = bindarr.lookup(provider, foreign_id)
@@ -216,15 +221,20 @@ def book_request(db: Session, provider: str | None, foreign_id: str | None, form
     wanted = [f for f in asked if by_format[f]["state"] == "none"]
     if not wanted:
         if all(by_format[f]["state"] == "available" for f in asked):
-            raise CatalogProblem(f"{info['title']} is already on the server.")
+            raise CatalogProblem(tr("{title} is already on the server.", title=info["title"]))
         others = [
             q
             for q in _open(db, KIND_BOOK, provider, foreign_id)
             if any(f in q.format_list and by_format[f]["state"] != "available" for f in asked)
         ]
         if others:
-            raise AlreadyAsked(f"{info['title']} has already been requested.", others[0], others)
-        raise CatalogProblem(f"{info['title']} is already on the server or requested.")
+            raise AlreadyAsked(
+                tr("{title} has already been requested.", title=info["title"]),
+                others[0],
+                others,
+                yours=tr("{title} is already requested. It's on your My requests.", title=info["title"]),
+            )
+        raise CatalogProblem(tr("{title} is already on the server or requested.", title=info["title"]))
     return book_fields(info, candidate, wanted), len(wanted)
 
 
@@ -268,23 +278,38 @@ def game_request(
     db: Session, provider: str | None, foreign_id: str | None, platform: str | None
 ) -> tuple[dict, int]:
     if not provider or not foreign_id or not platform:
-        raise CatalogProblem("Which game? (provider, foreign_id and platform are needed)", 422)
+        raise CatalogProblem(tr("Which game? (provider, foreign_id and platform are needed)"), 422)
     with config.client_for(db, "arcadarr") as arc:
         try:
             names = {p["slug"]: p["name"] for p in platforms(arc)}
             if platform not in names:
-                raise CatalogProblem("Arcadarr doesn't have that platform.", 422)
+                raise CatalogProblem(tr("Arcadarr doesn't have that platform."), 422)
             found = arc.lookup(provider, foreign_id, platform)
         except ArrError as e:
             raise CatalogProblem(str(e), 502) from e
     info = _game_state(db, game_result(found | {"platform_slug": platform}, names))
     if info["state"] == "available":
-        raise CatalogProblem(f"{info['title']} ({info['platform_name']}) is already on the server.")
+        raise CatalogProblem(
+            tr(
+                "{title} ({system}) is already on the server.",
+                title=info["title"],
+                system=info["platform_name"],
+            )
+        )
     if info["state"] in ("requested", "downloading"):
-        message = f"{info['title']} ({info['platform_name']}) has already been requested."
+        message = tr(
+            "{title} ({system}) has already been requested.",
+            title=info["title"],
+            system=info["platform_name"],
+        )
         others = _open(db, KIND_GAME, provider, foreign_id, platform)
         if others:
-            raise AlreadyAsked(message, others[0], others)
+            yours = tr(
+                "{title} ({system}) is already requested. It's on your My requests.",
+                title=info["title"],
+                system=info["platform_name"],
+            )
+            raise AlreadyAsked(message, others[0], others, yours=yours)
         raise CatalogProblem(message)
     fields = {
         "kind": KIND_GAME,
@@ -342,12 +367,20 @@ def _bare_key(name: str) -> str:
 
 class AlreadyAsked(CatalogProblem):
     """Someone already asked for it; ``request`` is that request
-    (``requests``: every open one that covers what was asked)."""
+    (``requests``: every open one that covers what was asked). ``yours``
+    is what to say when every one is already the asker's own."""
 
-    def __init__(self, message: str, request: MediaRequest, requests: list[MediaRequest] | None = None):
+    def __init__(
+        self,
+        message: str,
+        request: MediaRequest,
+        requests: list[MediaRequest] | None = None,
+        yours: str | None = None,
+    ):
         super().__init__(message, 409)
         self.request = request
         self.requests = requests or [request]
+        self.yours = yours
 
 
 def open_for(db: Session, kind: str, provider: str, foreign_id: str, platform: str | None = None):
@@ -361,7 +394,7 @@ def dat_game_request(db: Session, platform: str, title: str, names: list[str] | 
         try:
             systems = {p["slug"]: p["name"] for p in platforms(arc)}
             if platform not in systems:
-                raise CatalogProblem("Arcadarr doesn't have that platform.", 422)
+                raise CatalogProblem(tr("Arcadarr doesn't have that platform."), 422)
             items = arc.dat_list(platform)
         except ArrError as e:
             raise CatalogProblem(str(e), 502) from e
@@ -371,9 +404,13 @@ def dat_game_request(db: Session, platform: str, title: str, names: list[str] | 
         item = next((i for i in items if wanted & {_bare_key(n) for n in i.get("names") or []}), None)
     system = systems[platform]
     if item is None:
-        raise CatalogProblem(f"{title} isn't in Arcadarr's list of {system} games.", 422)
+        raise CatalogProblem(
+            tr("{title} isn't in Arcadarr's list of {system} games.", title=title, system=system), 422
+        )
     if item.get("status") == "owned":
-        raise CatalogProblem(f"{item['title']} ({system}) is already on the server.")
+        raise CatalogProblem(
+            tr("{title} ({system}) is already on the server.", title=item["title"], system=system)
+        )
     key = dat_key(item["title"])
     for req in db.scalars(
         select(MediaRequest).where(
@@ -381,9 +418,13 @@ def dat_game_request(db: Session, platform: str, title: str, names: list[str] | 
         )
     ):
         if (req.provider == DAT and req.foreign_id == key) or dat_key(req.title) == key:
-            raise AlreadyAsked(f"{item['title']} ({system}) has already been requested.", req)
+            raise AlreadyAsked(
+                tr("{title} ({system}) has already been requested.", title=item["title"], system=system), req
+            )
     if item.get("status") == "wanted":
-        raise CatalogProblem(f"{item['title']} ({system}) is already wanted in Arcadarr.")
+        raise CatalogProblem(
+            tr("{title} ({system}) is already wanted in Arcadarr.", title=item["title"], system=system)
+        )
     return {
         "kind": KIND_GAME,
         "title": item["title"][:512],
@@ -404,7 +445,7 @@ def _send_dat_game(arc: Arcadarr, req: MediaRequest) -> dict:
     for item in arc.dat_list(req.platform):
         if dat_key(item["title"]) == req.foreign_id and item.get("game_id"):
             return {"id": item["game_id"]}
-    raise ArrError(f"Arcadarr didn't add {req.title}.")
+    raise ArrError(say("Arcadarr didn't add {title}.", title=req.title))
 
 
 def send_game(cfg: dict, req: MediaRequest) -> dict:

@@ -124,6 +124,9 @@ def test_requests_count_and_say_whose(app, ready, fakes):
     mine = {i["tmdb_id"]: i for i in groups(page(kid, 6384))["acting"]["items"]}
     assert (mine[605]["state"], mine[605]["mine"], mine[605]["joinable"]) == ("requested", True, False)
     assert mine[1399]["state"] == "requested"
+    # Movies and shows both carry their status badge and the requests behind it.
+    assert mine[605]["badge"]["stage"] == mine[1399]["badge"]["stage"] == "pending"
+    assert mine[1399]["request_ids"] and mine[1396]["badge"] is None
     theirs = {i["tmdb_id"]: i for i in groups(page(teen, 6384))["acting"]["items"]}
     assert (theirs[605]["mine"], theirs[605]["joinable"]) == (False, True)
     assert (theirs[603]["mine"], theirs[603]["joinable"]) == (False, False)
@@ -154,10 +157,13 @@ def test_people_pages_need_a_key_and_a_profile(app, admin_client, fakes):
 
 
 def test_without_radarr_or_sonarr_the_page_still_shows(app, admin_client, fakes):
+    # Who they are, but none of their movies or shows: nothing here can ask
+    # for them (tests/test_kinds.py has one kind connected).
     assert admin_client.put("/api/settings/tmdb", json={"key": TMDB_KEY}).status_code == 200
     p = page(admin_client, 6384)
-    assert "Radarr isn't connected" in p["server_note"] and "Sonarr isn't connected" in p["server_note"]
-    assert {i["state"] for i in groups(p)["acting"]["items"] if i["kind"] == "movie"} == {"none"}
+    assert p["name"] == "Keanu Reeves"
+    assert p["credits"] == []
+    assert not p["server_note"]
 
 
 # --- kept for a day ----------------------------------------------------------------------

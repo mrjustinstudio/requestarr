@@ -29,9 +29,10 @@ from ..models import (
     STATUS_DOWNLOADING,
     MediaRequest,
 )
-from . import config
+from . import config, progress, search_cache
 from .arr import ArrError
 from .catalog import AlreadyAsked, CatalogProblem
+from .words import say_n, tr, tr_n
 
 PROVIDER = "comicvine"
 RUN, ARC, ISSUE = "4050", "4045", "4000"
@@ -58,20 +59,22 @@ def target(prefix: str, comic_id: int) -> str:
 def parse(target_id: str | None) -> tuple[str, int]:
     m = TARGET.match(target_id or "")
     if not m:
-        raise CatalogProblem("Which comic?", 422)
+        raise CatalogProblem(tr("Which comic?"), 422)
     return m.group(1), int(m.group(2))
 
 
 def _say(e: ArrError) -> CatalogProblem:
     """Bindarr's answer, in words for the person looking."""
     if e.status == 503:
-        return CatalogProblem("Bindarr needs a ComicVine API key (Settings > Connections) for comics.", 503)
+        return CatalogProblem(
+            tr("Bindarr needs a ComicVine API key (Settings > Connections) for comics."), 503
+        )
     if e.status == 429:
-        return CatalogProblem("ComicVine's hourly limit is used up. Try again later.", 429)
+        return CatalogProblem(tr("ComicVine's hourly limit is used up. Try again later."), 429)
     if e.status == 404:
-        if "doesn't know" in str(e):
-            return CatalogProblem("ComicVine doesn't know that one.", 404)
-        return CatalogProblem("Bindarr needs an update to show comics.", 502)
+        if "doesn't know" in e.detail:  # Bindarr's own words
+            return CatalogProblem(tr("ComicVine doesn't know that one."), 404)
+        return CatalogProblem(tr("Bindarr needs an update to show comics."), 502)
     return CatalogProblem(str(e), 502)
 
 
@@ -215,7 +218,12 @@ def _whole(rows: list[dict], reqs: list[MediaRequest], *, followed: bool = False
 
 
 def search(db: Session, term: str) -> list[dict]:
-    found = _ask(db, lambda b: b.comic_search(term))[:MAX_SEARCH]
+    found = _ask(
+        db,
+        lambda b: search_cache.fetch(
+            "comic", (search_cache.words(term), b.url), lambda: b.comic_search(term)
+        ),
+    )[:MAX_SEARCH]
     asked = Asked(db)
     return [_run_row(r, asked) for r in found]
 
@@ -360,13 +368,20 @@ def request_fields(db: Session, target_id: str) -> dict:
     prefix, cid = parse(target_id)
     open_reqs = Asked(db).of(target_id)
     if open_reqs:
-        raise AlreadyAsked(f"{open_reqs[0].title} has already been requested.", open_reqs[0], open_reqs)
+        raise AlreadyAsked(
+            tr("{title} has already been requested.", title=open_reqs[0].title),
+            open_reqs[0],
+            open_reqs,
+            yours=tr("{title} is already requested. It's on your My requests.", title=open_reqs[0].title),
+        )
     if prefix == RUN:
         page = run_page(db, cid)
         if page["state"] == "available":
-            raise CatalogProblem(f"All of {page['title']} is on the server.")
+            raise CatalogProblem(tr("All of {title} is on the server.", title=page["title"]))
         if page["state"] != "none":
-            raise CatalogProblem(f"{page['title']} is already followed: new issues come on their own.")
+            raise CatalogProblem(
+                tr("{title} is already followed: new issues come on their own.", title=page["title"])
+            )
         info = {
             "scope": "run",
             "publisher": page["publisher"],
@@ -377,9 +392,11 @@ def request_fields(db: Session, target_id: str) -> dict:
     elif prefix == ARC:
         page = arc_page(db, cid)
         if page["state"] == "available":
-            raise CatalogProblem(f"All of {page['title']} is on the server.")
+            raise CatalogProblem(tr("All of {title} is on the server.", title=page["title"]))
         if page["state"] != "none":
-            raise CatalogProblem(f"Every issue of {page['title']} is already on the server or requested.")
+            raise CatalogProblem(
+                tr("Every issue of {title} is already on the server or requested.", title=page["title"])
+            )
         info = {
             "scope": "arc",
             "publisher": page["publisher"],
@@ -390,12 +407,17 @@ def request_fields(db: Session, target_id: str) -> dict:
     else:
         page = issue_page(db, cid)
         if page["state"] == "available":
-            raise CatalogProblem(f"{page['title']} is on the server.")
+            raise CatalogProblem(tr("{title} is on the server.", title=page["title"]))
         covering = Asked(db).issue(cid, (page["volume"] or {}).get("id"))
         if covering:
-            raise AlreadyAsked(f"{page['title']} has already been requested.", covering[0], covering)
+            raise AlreadyAsked(
+                tr("{title} has already been requested.", title=page["title"]),
+                covering[0],
+                covering,
+                yours=tr("{title} is already requested. It's on your My requests.", title=page["title"]),
+            )
         if page["state"] != "none":
-            raise CatalogProblem(f"{page['title']} is already requested.")
+            raise CatalogProblem(tr("{title} is already requested.", title=page["title"]))
         info = {"scope": "issue", "volume": page["volume"]}
         title, year = page["title"], page["year"]
     return {
@@ -438,8 +460,14 @@ def progress_state(bindarr, req: MediaRequest) -> str:
     total, have = p.get("total") or 0, p.get("have") or 0
     if total and have >= total:
         return STATUS_AVAILABLE
-    if have or p.get("downloading"):
+    count = say_n(total, "{have} of {n} issue", "{have} of {n} issues", have=have) if total else None
+    if p.get("downloading"):
+        progress.note(req.id, "downloading", percent=have / total * 100 if total else None, note=count)
         return STATUS_DOWNLOADING
+    if have:
+        progress.note(req.id, "partial", note=count)
+        return STATUS_DOWNLOADING
+    progress.note(req.id, "searching")
     return STATUS_APPROVED
 
 
@@ -451,8 +479,9 @@ def note(req: MediaRequest) -> str | None:
     info = details(req)
     scope = info.get("scope") or SCOPE.get((req.foreign_id or "").split("-")[0])
     if scope == "run":
-        return " · ".join(x for x in ("Series run", info.get("publisher")) if x)
+        publisher = info.get("publisher")
+        return tr("Series run · {publisher}", publisher=publisher) if publisher else tr("Series run")
     if scope == "arc":
         n = info.get("issue_count")
-        return f"Story arc · {n} issue{'' if n == 1 else 's'}" if n else "Story arc"
-    return "Issue"
+        return tr_n(n, "Story arc · {n} issue", "Story arc · {n} issues") if n else tr("Story arc")
+    return tr("Issue")

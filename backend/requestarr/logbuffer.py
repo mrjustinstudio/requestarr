@@ -76,10 +76,10 @@ class BufferHandler(logging.Handler):
         try:
             message = redact(record.getMessage())[:MAX_MESSAGE]
             exception = None
-            if record.exc_info:
-                exception = redact(logging.Formatter().formatException(record.exc_info))
-            elif record.exc_text:
+            if record.exc_text:  # already written out (in English: words.english_logs)
                 exception = redact(record.exc_text)
+            elif record.exc_info:
+                exception = redact(logging.Formatter().formatException(record.exc_info))
             stamp = datetime.fromtimestamp(record.created, UTC)
             with self._buf_lock:
                 entry = {

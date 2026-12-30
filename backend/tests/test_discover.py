@@ -104,25 +104,39 @@ def test_discover_waits_for_a_tmdb_key(app, admin_client, fakes):
     connect(admin_client, "radarr")
     kid = person(app, admin_client)
     assert kid.get("/api/discover").json() == {"ready": False, "rows": []}
-    assert admin_client.get("/api/settings/tmdb").json() == {"key_set": False}
+    assert admin_client.get("/api/settings/tmdb").json()["key_set"] is False
 
 
 def test_the_key_is_checked_kept_and_never_shown(app, admin_client, fakes):
-    r = admin_client.put("/api/settings/tmdb", json={"key": "wrong-key-123456"})
+    r = admin_client.put("/api/settings/tmdb", json={"key": "wwwwwwwwwwwwwwww"})
     assert r.status_code == 502 and "turned down the key" in r.json()["detail"]
-    assert admin_client.get("/api/settings/tmdb").json() == {"key_set": False}
+    assert admin_client.get("/api/settings/tmdb").json()["key_set"] is False
 
     r = admin_client.put("/api/settings/tmdb", json={"key": f"  {TMDB_KEY}  "})
-    assert r.json() == {"key_set": True}
+    assert r.json()["key_set"] is True
     assert TMDB_KEY not in admin_client.get("/api/settings/tmdb").text
 
     # The longer read access token works too.
-    assert admin_client.put("/api/settings/tmdb", json={"key": TMDB_TOKEN}).json() == {"key_set": True}
-    assert admin_client.delete("/api/settings/tmdb").json() == {"key_set": False}
+    assert admin_client.put("/api/settings/tmdb", json={"key": TMDB_TOKEN}).json()["key_set"] is True
+    assert admin_client.delete("/api/settings/tmdb").json()["key_set"] is False
 
     kid = person(app, admin_client)
     assert kid.get("/api/settings/tmdb").status_code == 403
     assert kid.put("/api/settings/tmdb", json={"key": TMDB_KEY}).status_code == 403
+
+
+def test_test_checks_the_typed_tmdb_key_and_keeps_nothing(app, admin_client, fakes):
+    r = admin_client.post("/api/settings/tmdb/test", json={})
+    assert r.status_code == 422 and "Paste the TMDB key" in r.json()["detail"]
+    r = admin_client.post("/api/settings/tmdb/test", json={"key": "wwwwwwwwwwwwwwww"})
+    assert r.status_code == 502 and "turned down the key" in r.json()["detail"]
+    assert admin_client.post("/api/settings/tmdb/test", json={"key": f" {TMDB_KEY} "}).json()["ok"] is True
+    assert admin_client.get("/api/settings/tmdb").json()["key_set"] is False
+    # Blank tests the saved one.
+    admin_client.put("/api/settings/tmdb", json={"key": TMDB_KEY})
+    assert admin_client.post("/api/settings/tmdb/test", json={"key": ""}).json()["ok"] is True
+    kid = person(app, admin_client)
+    assert kid.post("/api/settings/tmdb/test", json={"key": TMDB_KEY}).status_code == 403
 
 
 # --- the rows -----------------------------------------------------------------------
@@ -149,7 +163,14 @@ def test_rows_leave_out_whats_on_the_server(app, ready, fakes):
         "state": "none",
         "mine": False,
         "joinable": False,
+        # Nothing asked for it: no status badge.
+        "badge": None,
+        "request_ids": [],
+        # Not on the server: nothing to play.
+        "play": None,
     }
+    # In Radarr and wanted, not through a request here.
+    assert trending["items"][1]["badge"]["stage"] == "searching"
     assert titles(got["popular-movie"]) == ["The Matrix Revolutions", "The Matrix Reloaded"]
 
     tv = got["trending-tv"]["items"]

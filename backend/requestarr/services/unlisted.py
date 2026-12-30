@@ -34,6 +34,7 @@ from ..models import (
     STATUS_DECLINED,
     STATUS_DOWNLOADING,
     STATUS_FAILED,
+    STATUS_FREED,
     STATUS_PENDING,
     STATUS_REMOVED,
     MediaRequest,
@@ -43,6 +44,7 @@ from ..models import (
 from . import catalog, events, followers, problem_files, requesting
 from .arr import BOOK_FORMATS
 from .requesting import RequestProblem
+from .words import tr
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +58,7 @@ FILE_WORD = {
     STATUS_DECLINED: "declined",
     STATUS_FAILED: "failed",
     STATUS_REMOVED: "removed",
+    STATUS_FREED: "freed",
 }
 
 
@@ -131,14 +134,15 @@ def create(
     note: str | None = None,
 ) -> MediaRequest:
     """Ask for a book by what someone knows about it."""
+    requesting.allowed(user, KIND_BOOK)
     requesting.service_ready(db, KIND_BOOK)
     asked = [f for f in BOOK_FORMATS if f in set(formats or [])]
     if not asked:
-        raise RequestProblem("Pick ebook, audiobook or both.", 422)
+        raise RequestProblem(tr("Pick ebook, audiobook or both."), 422)
     title, author = _tidy(title) or "", _tidy(author) or ""
     key, names = title_key(title), author_keys(author)
     if not key or not names:
-        raise RequestProblem("Type the book's title and who wrote it.", 422)
+        raise RequestProblem(tr("Type the book's title and who wrote it."), 422)
     theirs: set[str] = set()
     joining: list[MediaRequest] = []
     stmt = select(MediaRequest).where(MediaRequest.kind == KIND_BOOK, MediaRequest.status != STATUS_DECLINED)
@@ -151,11 +155,13 @@ def create(
             joining.append(q)
     wanted = [f for f in asked if f not in theirs]
     if not wanted:
-        raise RequestProblem("You already asked for that book. It's on your My requests.")
+        raise RequestProblem(tr("You already asked for that book. It's on your My requests."))
     joining = [q for q in joining if set(wanted) & set(q.format_list)]
     wanted = [f for f in wanted if not any(f in q.format_list for q in joining)]
     if not wanted:
-        return requesting.join(db, user, joining, f"{title} has already been requested.")
+        return requesting.join(
+            db, user, joining, tr("{title} is already requested. It's on your My requests.", title=title)
+        )
     typed = {
         "title": title,
         "author": author,
@@ -181,7 +187,7 @@ def create(
 def match(db: Session, req: MediaRequest, admin: User, provider: str, foreign_id: str) -> MediaRequest:
     """It's this book: make it a normal request for it and send it."""
     if not req.needs_match or req.status != STATUS_PENDING:
-        raise RequestProblem("Only a waiting request for a book that isn't listed can be matched.")
+        raise RequestProblem(tr("Only a waiting request for a book that isn't listed can be matched."))
     requesting.service_ready(db, KIND_BOOK)
     try:
         fields, here = catalog.match_book(db, provider, foreign_id, req.format_list)
@@ -190,8 +196,9 @@ def match(db: Session, req: MediaRequest, admin: User, provider: str, foreign_id
     for q in catalog.open_for(db, KIND_BOOK, provider, foreign_id):
         if q.user_id == req.user_id and set(q.format_list) & set(fields["formats"].split(",")):
             raise RequestProblem(
-                "They already asked for that book, and it's on their My requests. "
-                "Pick another one, or decline this and say so."
+                tr(
+                    "They already asked for that book, and it's on their My requests. Pick another one, or decline this and say so."
+                )
             )
     fields["author"] = fields["author"] or req.author
     for name, value in fields.items():
@@ -202,12 +209,12 @@ def match(db: Session, req: MediaRequest, admin: User, provider: str, foreign_id
         req.decided_by_id = admin.id
         req.decided_at = req.available_at = now
         db.commit()
-        log.info("Request %s matched by profile %s to a book that's already here", req.id, admin.id)
+        log.info("Request %s matched by user %s to a book that's already here", req.id, admin.id)
         events.request_changed(db, req, STATUS_PENDING)
         return req
     req.units = len(req.format_list)
     req.already_here = here
-    log.info("Request %s matched by profile %s to %s %s", req.id, admin.id, provider, foreign_id)
+    log.info("Request %s matched by user %s to %s %s", req.id, admin.id, provider, foreign_id)
     return requesting.approve(db, req, admin)
 
 
@@ -257,7 +264,7 @@ def record(req: MediaRequest, names: dict[int, str]) -> dict:
 
 def _line(r: dict) -> str:
     bits = [f"#{r['id']}", r["status"], f"{r['title']} by {r['author']}", " and ".join(r["formats"])]
-    bits += [f"by {r['asked_by'] or 'a removed profile'}", f"asked {(r['asked_at'] or '')[:10]}"]
+    bits += [f"by {r['asked_by'] or 'a deleted user'}", f"asked {(r['asked_at'] or '')[:10]}"]
     out = ["- " + " · ".join(bits)]
     for label, value in (
         ("Series", r["series"]),

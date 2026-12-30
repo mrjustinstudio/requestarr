@@ -25,8 +25,9 @@ from sqlalchemy.orm import Session
 
 from ..models import KIND_BOOK, MediaRequest
 from . import catalog, config, looking
-from .arr import BOOK_FORMATS, ArrError, book_result
+from .arr import BOOK_FORMATS, ArrError, ArrNotFound, book_result
 from .catalog import CatalogProblem
+from .words import Words, say_n, tr
 
 AUTHOR_TTL = 24 * 3600
 # An empty answer may be a bad moment at the source: ask again sooner.
@@ -78,8 +79,8 @@ def book_page(db: Session, provider: str, foreign_id: str) -> dict:
         try:
             found = bindarr.lookup(provider, foreign_id)
         except ArrError as e:
-            if e.status == 404 or "couldn't find" in str(e):
-                raise CatalogProblem("Bindarr couldn't find that book.", 404) from e
+            if e.status == 404 or isinstance(e, ArrNotFound) or "couldn't find" in e.detail:
+                raise CatalogProblem(tr("Bindarr couldn't find that book."), 404) from e
             raise CatalogProblem(str(e), 502) from e
     # A search or author page remembers more than a lookup returns.
     candidate = dict(found["candidate"])
@@ -220,7 +221,7 @@ def series_page(db: Session, series_id: int) -> dict:
             found = bindarr.series(series_id)
         except ArrError as e:
             if e.status == 404:
-                raise CatalogProblem("Bindarr's book source doesn't know that series.", 404) from e
+                raise CatalogProblem(tr("Bindarr's book source doesn't know that series."), 404) from e
             raise
         return _with_states(db, bindarr, [found])[0]
 
@@ -246,12 +247,12 @@ def plan(db: Session, items: list[tuple[str, str]], formats) -> dict:
     Bindarr couldn't look up)."""
     asked = [f for f in BOOK_FORMATS if f in set(formats or [])]
     if not asked:
-        raise CatalogProblem("Pick ebook, audiobook or both.", 422)
+        raise CatalogProblem(tr("Pick ebook, audiobook or both."), 422)
     keys = list(dict.fromkeys((p, str(f)) for p, f in items))
     if not keys:
-        raise CatalogProblem("Which books?", 422)
+        raise CatalogProblem(tr("Which books?"), 422)
     if len(keys) > MAX_BULK:
-        raise CatalogProblem(f"Ask for {MAX_BULK} books or fewer at a time.", 422)
+        raise CatalogProblem(tr("Ask for {count} books or fewer at a time.", count=MAX_BULK), 422)
     candidates = []
     unknown = 0
     with config.client_for(db, "bindarr") as bindarr:
@@ -297,21 +298,31 @@ def _series_of(req: MediaRequest) -> str | None:
     return series if isinstance(series, str) and series else None
 
 
-def batch_label(reqs: list[MediaRequest]) -> str:
+def batch_words(reqs: list[MediaRequest]) -> Words:
     """What a batch is, in a few words: "Mistborn (3 books)", "12 books by
-    Brandon Sanderson" or "5 books"."""
+    Brandon Sanderson" or "5 books", for anyone's language. Albums: "3
+    albums by Mira Holt" or "3 albums"."""
     n = len(reqs)
-    books = f"{n} book" + ("" if n == 1 else "s")
+    if reqs and all(r.kind == "music" for r in reqs):
+        artists = {r.author for r in reqs}
+        if len(artists) == 1 and None not in artists:
+            return say_n(n, "{n} album by {artist}", "{n} albums by {artist}", artist=artists.pop())
+        return say_n(n, "{n} album", "{n} albums")
     # Asked for as a series: its name, whichever series each book leads with.
     series = {r.batch_name for r in reqs}
     if None in series:
         series = {_series_of(r) for r in reqs}
     if len(series) == 1 and None not in series:
-        return f"{series.pop()} ({books})"
+        return say_n(n, "{series} ({n} book)", "{series} ({n} books)", series=series.pop())
     authors = {r.author for r in reqs}
     if len(authors) == 1 and None not in authors:
-        return f"{books} by {authors.pop()}"
-    return books
+        return say_n(n, "{n} book by {author}", "{n} books by {author}", author=authors.pop())
+    return say_n(n, "{n} book", "{n} books")
+
+
+def batch_label(reqs: list[MediaRequest]) -> str:
+    """The English, for webhooks."""
+    return str(batch_words(reqs))
 
 
 def send_many(cfg: dict, reqs: list[MediaRequest]) -> dict[int, dict | ArrError]:

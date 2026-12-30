@@ -7,7 +7,11 @@ import FormatChoice from '../components/FormatChoice.jsx';
 import { BackButton, BigPicture, Status } from './Title.jsx';
 import { Bio } from './Person.jsx';
 import { BookAction } from './Book.jsx';
+import RequestOptions from '../components/RequestOptions.jsx';
+import { NO_OPTIONS, optionsBody, pickedName } from '../requestOptions.js';
 import { PosterGrid } from '../components/Posters.jsx';
+import { t, tp } from '../i18n.js';
+import { LoadingLines, PageFailed } from '../components/PageStates.jsx';
 
 const SOURCE = { hardcover: 'Hardcover', google_books: 'Google Books', open_library: 'Open Library' };
 const ASKABLE = new Set(['none', 'joinable']);
@@ -18,7 +22,7 @@ const tickable = (b, formats) => standing(b, formats) === 'none';
 
 function lifeLine(p) {
   if (p.born_year && p.death_year) return `${p.born_year}–${p.death_year}`;
-  if (p.born_year) return `Born ${p.born_year}`;
+  if (p.born_year) return t('Born {year}', { year: p.born_year });
   return null;
 }
 
@@ -42,7 +46,7 @@ function Cover({ book }) {
 // in place of the year or its number.
 export function BookCard({ book, formats, busy, onRequest, inSeries, selecting, checked, onToggle, line: said }) {
   const to = titlePath(book);
-  const line = said ?? (inSeries && book.series_position != null ? `Book ${number(book.series_position)}` : book.year);
+  const line = said ?? (inSeries && book.series_position != null ? t('Book {n}', { n: number(book.series_position) }) : book.year);
   if (selecting) {
     const can = tickable(book, formats);
     const st = standing(book, formats);
@@ -58,13 +62,13 @@ export function BookCard({ book, formats, busy, onRequest, inSeries, selecting, 
             checked={checked}
             disabled={!can || busy}
             onChange={() => onToggle(book)}
-            aria-label={`Select ${book.title}`}
+            aria-label={t('Select {title}', { title: book.title })}
           />
           <div className="mt-1 line-clamp-2 h-10 text-sm leading-5" title={book.title}>{book.title}</div>
         </label>
         <div className="h-4 truncate text-xs leading-4 text-zinc-500">{line || ''}</div>
         <div className="mt-auto">
-          <Status className="h-10 w-full">{can ? (checked ? 'Selected' : book.out === false ? 'Not out yet' : 'Not here yet') : STANDING_WORD[st] || 'Requested'}</Status>
+          <Status className="h-10 w-full">{can ? (checked ? t('Selected') : book.out === false ? t('Not out yet') : t('Not here yet')) : STANDING_WORD[st] || t('Requested')}</Status>
         </div>
       </li>
     );
@@ -93,12 +97,12 @@ function BulkButton({ word, label, books, formats, busy, onRun }) {
     return (
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <span>
-          Request {missing.length === 1 ? '1 book' : `${missing.length} books`} as {formatWords(formats)}?
+          {tp(missing.length, 'Request {n} book as {formats}?', 'Request {n} books as {formats}?', { formats: formatWords(formats) })}
         </span>
         <button className="btn h-10" disabled={busy} onClick={() => { setConfirming(false); onRun(items); }}>
-          Yes, request {missing.length}
+          {t('Yes, request {n}', { n: missing.length })}
         </button>
-        <button className="btn-quiet h-10" onClick={() => setConfirming(false)}>Cancel</button>
+        <button className="btn-quiet h-10" onClick={() => setConfirming(false)}>{t('Cancel')}</button>
       </div>
     );
   }
@@ -115,9 +119,9 @@ export function GroupPick({ name, books, formats, picked, busy, onSet, series = 
   const can = books.filter((b) => tickable(b, formats));
   if (can.length === 0) return null;
   const allOn = can.every((b) => picked.has(keyOf(b)));
-  const word = allOn ? 'Clear' : `${series ? 'Select series' : 'Select all'} (${can.length})`;
+  const word = allOn ? t('Clear') : series ? t('Select series ({n})', { n: can.length }) : t('Select all ({n})', { n: can.length });
   return (
-    <button className="btn-quiet h-10" disabled={busy} aria-label={`${word} in ${name}`} onClick={() => onSet(can, !allOn)}>
+    <button className="btn-quiet h-10" disabled={busy} aria-label={t('{action} in {name}', { action: word, name })} onClick={() => onSet(can, !allOn)}>
       {word}
     </button>
   );
@@ -126,8 +130,8 @@ export function GroupPick({ name, books, formats, picked, busy, onSet, series = 
 // Which series to show: all of them, one, or the other books.
 function SeriesFilter({ options, value, onChange }) {
   return (
-    <div role="group" aria-label="Show series" className="flex flex-wrap items-center gap-2">
-      <span className="text-sm text-zinc-400">Series:</span>
+    <div role="group" aria-label={t('Show series')} className="flex flex-wrap items-center gap-2">
+      <span className="text-sm text-zinc-400">{t('Series:')}</span>
       {options.map(([k, word]) => (
         <button
           key={k}
@@ -154,6 +158,9 @@ function Details({ name }) {
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState(() => new Set());
   const [only, setOnly] = useState('all');
+  // Request options for Request all, Request series and Request selected.
+  const [options, setOptions] = useState(NO_OPTIONS);
+  const [people, setPeople] = useState(null);
   const formats = formatsFor(choice);
 
   const load = useCallback(async () => {
@@ -199,8 +206,9 @@ function Details({ name }) {
     bulkNotice(
       await api('/requests/books', {
         method: 'POST',
-        body: { items: list.map((b) => ({ provider: b.provider, foreign_id: b.foreign_id })), formats },
+        body: { items: list.map((b) => ({ provider: b.provider, foreign_id: b.foreign_id })), formats, ...optionsBody(options) },
       }),
+      pickedName(people, options),
     );
 
   const requestMany = (list) => act(() => askFor(list));
@@ -232,15 +240,15 @@ function Details({ name }) {
     return (
       <div className="space-y-4">
         <BackButton />
-        {error ? <p role="alert" className="text-sm text-red-400">{error}</p> : <p className="text-sm text-zinc-400">Loading {name}'s books…</p>}
+        {error ? <PageFailed message={error} onRetry={load} /> : <LoadingLines label={t("Loading {name}'s books…", { name })} count={4} />}
       </div>
     );
   }
   const shown = (list) => (onlyMissing ? list.filter((b) => ASKABLE.has(standing(b, formats))) : list);
   const all = [...page.series.flatMap((s) => s.books), ...page.books];
-  const otherName = page.series.length ? 'Other books' : 'Books';
+  const otherName = page.series.length ? t('Other books') : t('Books');
   const seriesOptions = [
-    ['all', 'All'],
+    ['all', t('All')],
     ...page.series.map((s) => [`s:${s.name}`, `${s.name} (${s.books.length})`]),
     ...(page.books.length ? [['other', `${otherName} (${page.books.length})`]] : []),
   ];
@@ -273,14 +281,14 @@ function Details({ name }) {
       <BackButton />
       <div className="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-4 gap-y-4 sm:grid-cols-[10rem_minmax(0,1fr)] md:grid-cols-[12rem_minmax(0,1fr)] md:gap-x-6 xl:grid-cols-[15rem_minmax(0,1fr)] xl:gap-x-8">
         <div className="md:row-span-2">
-          <BigPicture src={page.photo} alt={`Photo of ${page.name}`} />
+          <BigPicture src={page.photo} alt={t('Photo of {name}', { name: page.name })} />
         </div>
         <div className="min-w-0 space-y-1">
           <h1 className="text-2xl font-semibold leading-tight">{page.name}</h1>
           {life && <p className="text-sm text-zinc-400">{life}</p>}
           <p className="text-sm text-zinc-400">
-            {page.total === 1 ? '1 book' : `${page.total} books`}
-            {page.series.length > 0 && ` · ${page.series.length === 1 ? '1 series' : `${page.series.length} series`}`}
+            {tp(page.total, '{n} book', '{n} books')}
+            {page.series.length > 0 && ` · ${tp(page.series.length, '{n} series', '{n} series')}`}
           </p>
         </div>
         <div className="col-span-2 space-y-4 md:col-span-1 md:col-start-2">
@@ -288,13 +296,13 @@ function Details({ name }) {
         </div>
       </div>
       {page.total === 0 ? (
-        <p className="text-sm text-zinc-400">Bindarr found no books by {page.name}.</p>
+        <p className="text-sm text-zinc-400">{t('Bindarr found no books by {name}.', { name: page.name })}</p>
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-4">
             <FormatChoice value={choice} onChange={pick} disabled={busy} />
             {!selecting && (
-              <BulkButton word="Request all" label={`Request all of ${page.name}'s books`} books={all} formats={formats} busy={busy} onRun={requestMany} />
+              <BulkButton word={t('Request all')} label={t("Request all of {name}'s books", { name: page.name })} books={all} formats={formats} busy={busy} onRun={requestMany} />
             )}
             {!selecting && all.some((b) => tickable(b, formats)) && (
               <button
@@ -304,20 +312,23 @@ function Details({ name }) {
                   setSelecting(true);
                   setNotice(null);
                 }}>
-                Select
+                {t('Select')}
               </button>
             )}
             <label className="flex min-h-[44px] items-center gap-2 text-sm">
               <input type="checkbox" role="switch" checked={onlyMissing} onChange={(e) => setOnlyMissing(e.target.checked)} />
-              Only missing
+              {t('Only missing')}
             </label>
           </div>
+          {all.some((b) => ASKABLE.has(standing(b, formats))) && (
+            <RequestOptions item={{ kind: 'book' }} value={options} onChange={setOptions} people={people} onPeople={setPeople} />
+          )}
           {page.series.length > 0 && seriesOptions.length > 2 && (
             <SeriesFilter options={seriesOptions} value={showing} onChange={setOnly} />
           )}
-          {selecting && <p className="text-sm text-zinc-400">Tick the books you want, then Request selected at the bottom.</p>}
+          {selecting && <p className="text-sm text-zinc-400">{t('Tick the books you want, then Request selected at the bottom.')}</p>}
           {!page.series_known && (
-            <p className="text-xs text-zinc-500">Bindarr's book source doesn't say which books make up a series, so they're all listed together.</p>
+            <p className="text-xs text-zinc-500">{t("Bindarr's book source doesn't say which books make up a series, so they're all listed together.")}</p>
           )}
           {page.series.filter(showSeries).map((s) => (
             <section key={s.name} aria-label={s.name}>
@@ -328,11 +339,11 @@ function Details({ name }) {
                 {selecting ? (
                   <GroupPick name={s.name} books={s.books} formats={formats} picked={picked} busy={busy} onSet={setMany} series />
                 ) : (
-                  <BulkButton word="Request series" label={`Request the ${s.name} series`} books={s.books} formats={formats} busy={busy} onRun={requestMany} />
+                  <BulkButton word={t('Request series')} label={t('Request the {name} series', { name: s.name })} books={s.books} formats={formats} busy={busy} onRun={requestMany} />
                 )}
               </div>
               {shown(s.books).length === 0 ? (
-                <p className="text-sm text-zinc-500">Nothing missing here.</p>
+                <p className="text-sm text-zinc-500">{t('Nothing missing here.')}</p>
               ) : (
                 <PosterGrid>{shown(s.books).map((b) => card(b, true))}</PosterGrid>
               )}
@@ -356,7 +367,7 @@ function Details({ name }) {
                 )}
               </div>
               {shown(page.books).length === 0 ? (
-                <p className="text-sm text-zinc-500">Nothing missing here.</p>
+                <p className="text-sm text-zinc-500">{t('Nothing missing here.')}</p>
               ) : (
                 <PosterGrid>{shown(page.books).map((b) => card(b, false))}</PosterGrid>
               )}
@@ -371,11 +382,11 @@ function Details({ name }) {
           <div className="flex flex-wrap items-center gap-3">
             {selecting ? (
               <>
-                <span className="text-sm">{chosen.length === 1 ? '1 book selected' : `${chosen.length} books selected`}</span>
+                <span className="text-sm">{tp(chosen.length, '{n} book selected', '{n} books selected')}</span>
                 <button className="btn h-10" disabled={busy || chosen.length === 0} onClick={requestChosen}>
-                  Request selected ({chosen.length})
+                  {t('Request selected ({n})', { n: chosen.length })}
                 </button>
-                <button className="btn-quiet h-10" onClick={stopSelecting}>Cancel</button>
+                <button className="btn-quiet h-10" onClick={stopSelecting}>{t('Cancel')}</button>
               </>
             ) : (
               <button
@@ -384,13 +395,13 @@ function Details({ name }) {
                   setError(null);
                   setNotice(null);
                 }}>
-                OK
+                {t('OK')}
               </button>
             )}
           </div>
         </div>
       )}
-      {page.source && <p className="text-xs text-zinc-500">Books come from {SOURCE[page.source] || page.source}, through Bindarr.</p>}
+      {page.source && <p className="text-xs text-zinc-500">{t('Books come from {source}, through Bindarr.', { source: SOURCE[page.source] || page.source })}</p>}
     </article>
   );
 }
@@ -402,7 +413,7 @@ export default function AuthorPage() {
     return (
       <div className="space-y-4">
         <BackButton />
-        <p className="text-sm text-zinc-400">Which author? Open one from a book's page.</p>
+        <p className="text-sm text-zinc-400">{t("Which author? Open one from a book's page.")}</p>
       </div>
     );
   }

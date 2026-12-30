@@ -12,12 +12,14 @@ copy of all reports in the data folder.
 
 An admin fixes a report in one of three ways:
 - Mark fixed, with a note. The person who reported it is told.
-- Pick a replacement (movies and TV): Radarr's or Sonarr's list of other
+- Pick a replacement (movies, TV and albums): the app's list of other
   copies. Picking one downloads it, blocks the release the bad copy came
   from, and deletes the bad file (Radarr and Sonarr won't bring in a copy
   of the same quality while it's there).
-- Search again (movies and TV): blocks the bad copy's release, deletes the
-  bad file, and lets Radarr or Sonarr choose.
+- Search again: blocks the bad copy's release, deletes the bad file, and
+  lets Radarr, Sonarr, Lidarr, Bindarr or Arcadarr choose.
+Albums (music) are fixed in Lidarr the way movies are in Radarr: Pick a
+replacement or Search again, for the album's track files.
 After either, the report closes by itself once a new copy arrives (checked
 with requests' tracking), and the person who reported it is told.
 """
@@ -29,14 +31,16 @@ import logging
 import re
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, true
 from sqlalchemy.orm import Session
 
 from ..models import (
     KIND_BOOK,
     KIND_COMIC,
     KIND_GAME,
+    KIND_MANGA,
     KIND_MOVIE,
+    KIND_MUSIC,
     KIND_TV,
     PROBLEM_ACTIVE,
     PROBLEM_CLOSED,
@@ -51,12 +55,15 @@ from ..models import (
 )
 from . import config, events, problem_files
 from .arr import ArrError, movie_result, series_result
+from .words import Words, keep, now, say, say_n, tr
 
 log = logging.getLogger(__name__)
 
 AV = (KIND_MOVIE, KIND_TV)
-READ = (KIND_BOOK, KIND_COMIC)
-ALL = (KIND_MOVIE, KIND_TV, KIND_BOOK, KIND_COMIC, KIND_GAME)
+READ = (KIND_BOOK, KIND_COMIC, KIND_MANGA)
+# Fixed through Radarr, Sonarr or Lidarr: their files, releases and blocklist.
+ARR = (KIND_MOVIE, KIND_TV, KIND_MUSIC)
+ALL = (KIND_MOVIE, KIND_TV, KIND_BOOK, KIND_COMIC, KIND_GAME, KIND_MUSIC, KIND_MANGA)
 
 
 def _same(kinds, words: str) -> dict[str, str]:
@@ -66,41 +73,49 @@ def _same(kinds, words: str) -> dict[str, str]:
 # Each reason, in the order the form lists them: its words for each kind it
 # fits. "other" (type your own) fits everything and needs a note.
 REASONS: dict[str, dict[str, str]] = {
-    "sound": _same(AV, "No sound, or sound out of sync"),
-    "audio": _same(AV, "Wrong language"),
-    "subtitles": _same(AV, "Missing or wrong subtitles"),
-    "picture": _same(AV, "Bad picture"),
-    "play": _same(AV, "Won't play, or stops partway")
-    | _same(READ, "Won't open")
-    | {KIND_GAME: "Won't start"},
+    "sound": _same(AV, keep("No sound, or sound out of sync")),
+    "audio": _same(AV, keep("Wrong language")),
+    "subtitles": _same(AV, keep("Missing or wrong subtitles")),
+    "picture": _same(AV, keep("Bad picture")),
+    "play": _same((*AV, KIND_MUSIC), keep("Won't play, or stops partway"))
+    | _same(READ, keep("Won't open"))
+    | {KIND_GAME: keep("Won't start")},
     "wrong": {
-        KIND_MOVIE: "Wrong movie",
-        KIND_TV: "Wrong show or episode",
-        KIND_BOOK: "Wrong book",
-        KIND_COMIC: "Wrong issue",
-        KIND_GAME: "Wrong game or region",
+        KIND_MOVIE: keep("Wrong movie"),
+        KIND_TV: keep("Wrong show or episode"),
+        KIND_BOOK: keep("Wrong book"),
+        KIND_COMIC: keep("Wrong issue"),
+        KIND_GAME: keep("Wrong game or region"),
+        KIND_MUSIC: keep("Wrong album"),
+        KIND_MANGA: keep("Wrong manga"),
     },
-    "episodes": {KIND_TV: "Missing episodes"},
-    "pages": {KIND_BOOK: "Pages or chapters missing", KIND_COMIC: "Pages missing"},
-    "quality": _same(READ, "Bad quality"),
-    "discs": {KIND_GAME: "Missing discs"},
-    "other": _same(ALL, "Something else"),
+    "episodes": {KIND_TV: keep("Missing episodes")},
+    "tracks": {KIND_MUSIC: keep("Missing tracks")},
+    "pages": {
+        KIND_BOOK: keep("Pages or chapters missing"),
+        KIND_COMIC: keep("Pages missing"),
+        KIND_MANGA: keep("Pages or volumes missing"),
+    },
+    "quality": _same((*READ, KIND_MUSIC), keep("Bad quality")),
+    "discs": {KIND_GAME: keep("Missing discs")},
+    "other": _same(ALL, keep("Something else")),
 }
 # The words when the kind isn't known, and for older apps that show one
 # label per reason. Older reports' reasons ("quality" for a movie) read
 # with these too.
 LABELS = {
-    "sound": "No sound, or sound out of sync",
-    "audio": "Wrong language",
-    "subtitles": "Missing or wrong subtitles",
-    "picture": "Bad picture",
-    "play": "Won't play or open",
-    "wrong": "Wrong file",
-    "episodes": "Missing episodes",
-    "pages": "Pages or chapters missing",
-    "quality": "Bad quality",
-    "discs": "Missing discs",
-    "other": "Something else",
+    "sound": keep("No sound, or sound out of sync"),
+    "audio": keep("Wrong language"),
+    "subtitles": keep("Missing or wrong subtitles"),
+    "picture": keep("Bad picture"),
+    "play": keep("Won't play or open"),
+    "wrong": keep("Wrong file"),
+    "episodes": keep("Missing episodes"),
+    "tracks": keep("Missing tracks"),
+    "pages": keep("Pages or chapters missing"),
+    "quality": keep("Bad quality"),
+    "discs": keep("Missing discs"),
+    "other": keep("Something else"),
 }
 NOTE_NEEDED = {"other"}
 SERVICE = {
@@ -109,6 +124,8 @@ SERVICE = {
     KIND_BOOK: "bindarr",
     KIND_GAME: "arcadarr",
     KIND_COMIC: "bindarr",
+    KIND_MUSIC: "lidarr",
+    KIND_MANGA: "bindarr",
 }
 # 1:12:30, 72:30 or 12:30: hours optional, then minutes, then two-digit seconds.
 TIME = re.compile(r"^(?:(\d{1,2}):)?(\d{1,3}):([0-5]\d)$")
@@ -125,8 +142,8 @@ def types() -> list[dict]:
     return [
         {
             "type": t,
-            "label": LABELS[t],
-            "labels": words,
+            "label": tr(LABELS[t]),
+            "labels": {k: tr(v) for k, v in words.items()},
             "kinds": sorted(words),
             "note_needed": t in NOTE_NEEDED,
         }
@@ -135,10 +152,10 @@ def types() -> list[dict]:
 
 
 STATUS_WORDS = {
-    PROBLEM_OPEN: "Open",
-    PROBLEM_WORKING: "In progress",
-    PROBLEM_RESOLVED: "Fixed",
-    PROBLEM_WONTFIX: "Can't fix",
+    PROBLEM_OPEN: keep("Open"),
+    PROBLEM_WORKING: keep("In progress"),
+    PROBLEM_RESOLVED: keep("Fixed"),
+    PROBLEM_WONTFIX: keep("Can't fix"),
 }
 
 # Where each status can be reached from.
@@ -162,7 +179,7 @@ class ProblemError(Exception):
 def _from_request(db: Session, user: User, request_id: int) -> dict:
     req = db.get(MediaRequest, request_id)
     if req is None or (req.user_id != user.id and not user.is_admin):
-        raise ProblemError("No such request.", 404)
+        raise ProblemError(tr("No such request."), 404)
     return {
         "request_id": req.id,
         "kind": req.kind,
@@ -175,21 +192,40 @@ def _from_request(db: Session, user: User, request_id: int) -> dict:
         "foreign_id": req.foreign_id,
         "platform": req.platform,
         "platform_name": req.platform_name,
+        "author": req.author,
     }
+
+
+def _server(db: Session, kind: str, ident: int | None) -> dict:
+    """The app that has the title: for movies and TV, the Radarr or Sonarr
+    with it (when there are several)."""
+    from . import discover
+
+    service = SERVICE[kind]
+    if service in config.SERVERS:
+        return discover.server_with(db, service, ident)
+    return config.get_config(db, service)
+
+
+def _ident(kind: str, ids) -> int | None:
+    get = ids.get if isinstance(ids, dict) else lambda k: getattr(ids, k, None)
+    return get("tmdb_id") if kind == KIND_MOVIE else get("tvdb_id") if kind == KIND_TV else None
 
 
 def _from_library(db: Session, kind: str, ids: dict) -> dict:
     """What's on the server, as the app that has it describes it."""
+    if kind == KIND_MUSIC:
+        return _album_from_library(db, ids)
     service = SERVICE[kind]
-    cfg = config.get_config(db, service)
+    cfg = _server(db, kind, _ident(kind, ids))
     if not config.is_ready(cfg):
-        raise ProblemError(f"{service.title()} isn't connected.", 503)
-    nothing = ProblemError("That isn't on the server.", 404)
+        raise ProblemError(tr("{service} isn't connected.", service=service.title()), 503)
+    nothing = ProblemError(tr("That isn't on the server."), 404)
     try:
         with config.client(service, cfg["url"], cfg["api_key"]) as app:
             if kind == KIND_MOVIE:
                 if not ids.get("tmdb_id"):
-                    raise ProblemError("Which movie? (tmdb_id is missing)", 422)
+                    raise ProblemError(tr("Which movie? (tmdb_id is missing)"), 422)
                 found = app.in_library(ids["tmdb_id"])
                 if not found or not found.get("hasFile"):
                     raise nothing
@@ -202,7 +238,7 @@ def _from_library(db: Session, kind: str, ids: dict) -> dict:
                 }
             if kind == KIND_TV:
                 if not ids.get("tvdb_id"):
-                    raise ProblemError("Which show? (tvdb_id is missing)", 422)
+                    raise ProblemError(tr("Which show? (tvdb_id is missing)"), 422)
                 found = app.in_library(ids["tvdb_id"])
                 if not found:
                     raise nothing
@@ -214,9 +250,11 @@ def _from_library(db: Session, kind: str, ids: dict) -> dict:
                     "tvdb_id": info["tvdb_id"],
                 }
             if not ids.get("provider") or not ids.get("foreign_id"):
-                raise ProblemError("Which one? (provider and foreign_id are missing)", 422)
+                raise ProblemError(tr("Which one? (provider and foreign_id are missing)"), 422)
             if kind == KIND_COMIC:
                 return _comic_from_library(app, ids, nothing)
+            if kind == KIND_MANGA:
+                return _manga_from_library(app, ids, nothing)
             if kind == KIND_BOOK:
                 found = app.lookup(ids["provider"], ids["foreign_id"])
                 lib = found.get("library") or {}
@@ -230,7 +268,7 @@ def _from_library(db: Session, kind: str, ids: dict) -> dict:
                     "poster": cand.get("cover_url"),
                 }
             if not ids.get("platform"):
-                raise ProblemError("Which platform?", 422)
+                raise ProblemError(tr("Which platform?"), 422)
             found = app.lookup(ids["provider"], ids["foreign_id"], ids["platform"])
             if found.get("game_status") != "owned":
                 raise nothing
@@ -250,13 +288,13 @@ def _comic_from_library(bindarr, ids: dict, nothing: ProblemError) -> dict:
     from . import comics  # comics pulls in the catalog; only needed here
 
     if ids["provider"] != "comicvine":
-        raise ProblemError("Which comic?", 422)
+        raise ProblemError(tr("Which comic?"), 422)
     try:
         prefix, comic_id = comics.parse(ids["foreign_id"])
     except comics.CatalogProblem as e:
-        raise ProblemError("Which comic?", 422) from e
+        raise ProblemError(tr("Which comic?"), 422) from e
     if prefix != comics.ISSUE:
-        raise ProblemError("Report a problem with one issue, from its page.", 422)
+        raise ProblemError(tr("Report a problem with one issue, from its page."), 422)
     page = bindarr.comic_page("issue", comic_id)
     if not (page.get("library") or {}).get("has_comic"):
         raise nothing
@@ -267,6 +305,54 @@ def _comic_from_library(bindarr, ids: dict, nothing: ProblemError) -> dict:
         "foreign_id": ids["foreign_id"],
         "poster": page.get("image") if isinstance(page.get("image"), str) else None,
     }
+
+
+def _lidarrs(db: Session, request_id: int | None = None) -> list[dict]:
+    """The connected Lidarr servers, the one a request went to first."""
+    servers = config.servers(db, "lidarr", False, ready=True)
+    req = db.get(MediaRequest, request_id) if request_id else None
+    if req is not None and req.kind == KIND_MUSIC and req.server_id:
+        servers.sort(key=lambda s: s.get("id") != req.server_id)
+    return servers
+
+
+def _album_from_library(db: Session, ids: dict) -> dict:
+    """An album (a MusicBrainz release group) with tracks in a Lidarr: the
+    first one that has them, when there are several."""
+    from . import music  # music pulls in the media libraries; only needed here
+
+    if ids.get("provider") != music.PROVIDER or not ids.get("foreign_id"):
+        raise ProblemError(tr("Which album?"), 422)
+    servers = _lidarrs(db)
+    if not servers:
+        raise ProblemError(tr("{service} isn't connected.", service="Lidarr"), 503)
+    trouble = None
+    for cfg in servers:
+        try:
+            with config.client("lidarr", cfg["url"], cfg["api_key"]) as lidarr:
+                held = lidarr.held_album(ids["foreign_id"])
+                if not held or not (held.get("statistics") or {}).get("trackFileCount"):
+                    continue
+                # Lidarr's album list may leave the artist out.
+                artist = held.get("artist")
+                if not isinstance(artist, dict) and held.get("artistId"):
+                    artist = lidarr.get(f"/artist/{int(held['artistId'])}")
+        except ArrError as e:
+            trouble = e
+            continue
+        row = music.album_row(held, artist if isinstance(artist, dict) else None)
+        return {
+            "title": row["title"] or "Untitled",
+            "year": row["year"],
+            "poster": row["poster"],
+            "provider": music.PROVIDER,
+            "foreign_id": row["foreign_id"],
+            "author": row["artist"] or None,
+            "server_id": cfg.get("id"),
+        }
+    if trouble is not None:
+        raise ProblemError(str(trouble), 502) from trouble
+    raise ProblemError(tr("That isn't on the server."), 404)
 
 
 def clean_time(text: str | None) -> str | None:
@@ -287,14 +373,14 @@ def clean_time(text: str | None) -> str | None:
 def episode_list(db: Session, tvdb_id: int) -> list[dict]:
     """[{season, episodes: [{episode, title, has_file}]}] from Sonarr, for
     the report form's pickers."""
-    cfg = config.get_config(db, "sonarr")
+    cfg = _server(db, KIND_TV, tvdb_id)
     if not config.is_ready(cfg):
-        raise ProblemError("Sonarr isn't connected.", 503)
+        raise ProblemError(tr("Sonarr isn't connected."), 503)
     try:
         with config.client("sonarr", cfg["url"], cfg["api_key"]) as app:
             show = app.in_library(tvdb_id)
             if not show:
-                raise ProblemError("That isn't on the server.", 404)
+                raise ProblemError(tr("That isn't on the server."), 404)
             rows = app.get("/episode", seriesId=show["id"]) or []
     except ArrError as e:
         raise ProblemError(str(e), 502) from e
@@ -319,6 +405,10 @@ def episode_list(db: Session, tvdb_id: int) -> list[dict]:
 
 
 def report(db: Session, user: User, body: dict) -> Problem:
+    if not user.can("report"):
+        from .roles import NOT_ALLOWED
+
+        raise ProblemError(tr(NOT_ALLOWED["report"]), 403)
     ptype = body["type"]
     note = (body.get("note") or "").strip()[:1000] or None
     if body.get("request_id"):
@@ -326,32 +416,33 @@ def report(db: Session, user: User, body: dict) -> Problem:
     else:
         kind = body.get("kind")
         if kind not in SERVICE:
-            raise ProblemError("Say which request, or what on the server, has the problem.", 422)
+            raise ProblemError(tr("Say which request, or what on the server, has the problem."), 422)
         item = {"kind": kind, **_from_library(db, kind, body)}
     kind = item["kind"]
     if kind not in REASONS.get(ptype, {}):
-        raise ProblemError(f"“{LABELS.get(ptype, ptype)}” doesn't fit a {kind_word(kind)}.", 422)
+        raise ProblemError(tr(DOESNT_FIT[kind], label=tr(LABELS.get(ptype, ptype))), 422)
     if ptype in NOTE_NEEDED and not note:
-        raise ProblemError("Say a few words about what's wrong.", 422)
+        raise ProblemError(tr("Say a few words about what's wrong."), 422)
     at_time = clean_time(body.get("at"))
     if at_time and kind not in AV:
-        raise ProblemError("A time only fits a movie or an episode.", 422)
+        raise ProblemError(tr("A time only fits a movie or an episode."), 422)
     season, episode = body.get("season"), body.get("episode")
     if kind != KIND_TV:
         season = episode = None
     elif episode is not None and season is None:
-        raise ProblemError("Which season is that episode in?", 422)
+        raise ProblemError(tr("Which season is that episode in?"), 422)
     same = select(Problem).where(
         Problem.user_id == user.id,
         Problem.status.in_(PROBLEM_ACTIVE),
         Problem.type == ptype,
         Problem.kind == kind,
         Problem.title == item["title"],
+        Problem.foreign_id == item["foreign_id"] if kind == KIND_MUSIC and item.get("foreign_id") else true(),
         Problem.season.is_(None) if season is None else Problem.season == season,
         Problem.episode.is_(None) if episode is None else Problem.episode == episode,
     )
     if db.scalars(same).first():
-        raise ProblemError("You've already reported that. An admin will answer it.")
+        raise ProblemError(tr("You've already reported that. An admin will answer it."))
     p = Problem(
         user_id=user.id,
         type=ptype,
@@ -364,7 +455,7 @@ def report(db: Session, user: User, body: dict) -> Problem:
     )
     db.add(p)
     db.commit()
-    log.info("Problem %s reported by profile %s: %s, %r", p.id, user.id, ptype, p.title)
+    log.info("Problem %s reported by user %s: %s, %r", p.id, user.id, ptype, p.title)
     events.problem_reported(db, p)
     problem_files.refresh(db)
     return p
@@ -398,15 +489,15 @@ def set_status(
     is None for a change from the data folder's inbox."""
     note = (text or "").strip()[:1000] or None
     if status not in MOVES:
-        raise ProblemError("Unknown status.", 422)
+        raise ProblemError(tr("Unknown status."), 422)
     if p.status not in MOVES[status]:
         if status == PROBLEM_OPEN:
-            raise ProblemError("That report is already open.")
-        raise ProblemError("That report has already been answered.")
+            raise ProblemError(tr("That report is already open."))
+        raise ProblemError(tr("That report has already been answered."))
     if status == p.status and not note:
-        raise ProblemError("It's already in progress. Add a note to send an update.", 422)
+        raise ProblemError(tr("It's already in progress. Add a note to send an update."), 422)
     if status == PROBLEM_WONTFIX and not note:
-        raise ProblemError("Say why it can't be fixed.", 422)
+        raise ProblemError(tr("Say why it can't be fixed."), 422)
     by = admin.id if admin else None
     p.status = status
     p.answer = note
@@ -418,7 +509,7 @@ def set_status(
         p.resolved_at = None
     _log(p, status, by, note, via)
     db.commit()
-    log.info("Problem %s now %s (profile %s, %s)", p.id, status, by, via)
+    log.info("Problem %s now %s (user %s, %s)", p.id, status, by, via)
     if status in PROBLEM_CLOSED:
         events.problem_answered(db, p)
     elif status == PROBLEM_WORKING:
@@ -434,20 +525,82 @@ def kind_word(kind: str) -> str:
         KIND_BOOK: "book",
         KIND_GAME: "game",
         KIND_COMIC: "comic",
+        KIND_MUSIC: "album",
+        KIND_MANGA: "manga",
     }[kind]
 
 
-def where_words(p: Problem) -> str | None:
+# "“Wrong book” doesn't fit a movie.": one sentence for each kind.
+DOESNT_FIT = {
+    KIND_MOVIE: keep("“{label}” doesn't fit a movie."),
+    KIND_TV: keep("“{label}” doesn't fit a TV show."),
+    KIND_BOOK: keep("“{label}” doesn't fit a book."),
+    KIND_GAME: keep("“{label}” doesn't fit a game."),
+    KIND_COMIC: keep("“{label}” doesn't fit a comic."),
+    KIND_MUSIC: keep("“{label}” doesn't fit an album."),
+    KIND_MANGA: keep("“{label}” doesn't fit a manga."),
+}
+
+
+def where_said(p: Problem) -> Words | None:
     """'Season 2, episode 5 at 1:12:30', 'Season 1', 'At 48:10', or with
-    words instead of a time 'Season 2, episode 5: the whole episode'."""
+    words instead of a time 'Season 2, episode 5: the whole episode', for
+    anyone's language."""
     place = None
     if p.season is not None:
-        place = f"Season {p.season}" + (f", episode {p.episode}" if p.episode is not None else "")
+        numbers = episode_numbers(p) if p.episode is None else []
+        if p.episode is not None:
+            place = say("Season {season}, episode {episode}", season=p.season, episode=p.episode)
+        elif numbers:
+            place = say_n(len(numbers), "Season {season}, episode {episodes}", "Season {season}, episodes {episodes}",
+                          season=p.season, episodes=", ".join(str(n) for n in numbers))  # fmt: skip
+        else:
+            place = say("Season {season}", season=p.season)
     if not p.at_time:
         return place
     if TIME.match(p.at_time):
-        return f"{place} at {p.at_time}" if place else f"At {p.at_time}"
-    return f"{place}: {p.at_time}" if place else p.at_time
+        return (
+            say("{place} at {time}", place=place, time=p.at_time)
+            if place
+            else say("At {time}", time=p.at_time)
+        )
+    return say("{place}: {time}", place=place, time=p.at_time) if place else say("{time}", time=p.at_time)
+
+
+def where_words(p: Problem) -> str | None:
+    """The English, for files in the data folder."""
+    said = where_said(p)
+    return None if said is None else str(said)
+
+
+def episode_numbers(p: Problem) -> list[int]:
+    """A better copy's episodes in ``p.season``, or [] for one episode or
+    the whole season."""
+    return sorted({int(n) for n in (p.episodes or "").split(",") if n.strip().isdigit()})
+
+
+def _manga_from_library(bindarr, ids: dict, nothing: ProblemError) -> dict:
+    """A manga series (AniList's number) that Bindarr has volumes of."""
+    from . import manga  # manga pulls in the catalog; only needed here
+
+    anilist_id = str(ids["foreign_id"])
+    if ids["provider"] != manga.PROVIDER or not manga.ID.match(anilist_id):
+        raise ProblemError(tr("Which manga?"), 422)
+    there = manga._in_bindarr(bindarr, anilist_id)
+    if not there or not manga._count(there.get("have")):
+        raise nothing
+    try:
+        # Only a series AniList says isn't for adults, as in Search; an
+        # admin may have added any series to Bindarr.
+        manga._looked_up(bindarr, anilist_id)
+    except manga.CatalogProblem:
+        raise nothing from None
+    return {
+        "title": manga._text(there.get("name"), 512) or "Manga",
+        "provider": manga.PROVIDER,
+        "foreign_id": anilist_id,
+        "poster": there.get("cover_url") if isinstance(there.get("cover_url"), str) else None,
+    }
 
 
 def can_fix(p: Problem) -> dict:
@@ -458,15 +611,33 @@ def can_fix(p: Problem) -> dict:
         return {"replace": True, "search": True, "why": None}
     if p.kind == KIND_TV and p.tvdb_id:
         if p.season is None:
-            return {"replace": False, "search": False, "why": "It doesn't say which season."}
+            return {"replace": False, "search": False, "why": tr("It doesn't say which season.")}
         return {"replace": True, "search": True, "why": None}
     if p.kind in AV:
-        return {"replace": False, "search": False, "why": "It isn't linked to Radarr or Sonarr."}
+        return {"replace": False, "search": False, "why": tr("It isn't linked to Radarr or Sonarr.")}
+    if p.kind == KIND_MUSIC:
+        if p.foreign_id:
+            return {"replace": True, "search": True, "why": None}
+        return {
+            "replace": False,
+            "search": False,
+            "why": tr("It isn't linked to {service}.", service="Lidarr"),
+        }
+    if p.kind == KIND_MANGA:
+        return {
+            "replace": False,
+            "search": False,
+            "why": tr("It's about a whole series: fix the volume in Bindarr, then Mark fixed."),
+        }
     if p.kind == KIND_COMIC and not (p.foreign_id or "").startswith("4000-"):
-        return {"replace": False, "search": False, "why": "It's about more than one issue."}
+        return {"replace": False, "search": False, "why": tr("It's about more than one issue.")}
     if p.provider and p.foreign_id and (p.kind != KIND_GAME or p.platform):
         return {"replace": False, "search": True, "why": None}
-    return {"replace": False, "search": False, "why": f"It isn't linked to {SERVICE[p.kind].title()}."}
+    return {
+        "replace": False,
+        "search": False,
+        "why": tr("It isn't linked to {service}.", service=SERVICE[p.kind].title()),
+    }
 
 
 def names_for(db: Session, rows: list[Problem]) -> dict[int, str]:
@@ -490,7 +661,7 @@ def history_out(p: Problem, names: dict[int, str]) -> list[dict]:
         {
             "at": _iso(p.created_at),
             "status": PROBLEM_OPEN,
-            "label": "Reported",
+            "label": tr("Reported"),
             "by": names.get(p.user_id),
             "note": None,
         }
@@ -502,7 +673,7 @@ def history_out(p: Problem, names: dict[int, str]) -> list[dict]:
             {
                 "at": r.get("at"),
                 "status": status,
-                "label": "Reopened" if status == PROBLEM_OPEN else STATUS_WORDS[status],
+                "label": tr("Reopened") if status == PROBLEM_OPEN else tr(STATUS_WORDS[status]),
                 "by": names.get(by) if isinstance(by, int) else None,
                 "note": r.get("note"),
             }
@@ -515,10 +686,10 @@ def problem_out(p: Problem, names: dict[int, str] | None = None) -> dict:
     return {
         "id": p.id,
         "type": p.type,
-        "type_label": type_label(p.type, p.kind),
+        "type_label": tr(type_label(p.type, p.kind)),
         "note": p.note,
         "status": p.status,
-        "status_label": STATUS_WORDS.get(p.status, p.status),
+        "status_label": tr(STATUS_WORDS.get(p.status, p.status)),
         "answer": p.answer,
         "history": history_out(p, names),
         "kind": p.kind,
@@ -526,11 +697,13 @@ def problem_out(p: Problem, names: dict[int, str] | None = None) -> dict:
         "year": p.year,
         "poster": p.poster,
         "platform_name": p.platform_name,
+        "author": p.author,
         "request_id": p.request_id,
         "at_time": p.at_time,
         "season": p.season,
         "episode": p.episode,
-        "where": where_words(p),
+        "episodes": episode_numbers(p),
+        "where": None if where_said(p) is None else now(where_said(p)),
         "fix": p.fix,
         "fix_at": _iso(p.fix_at),
         "fix_detail": p.fix_detail,
@@ -549,8 +722,14 @@ def _iso(when: datetime | None) -> str | None:
 
 # --- fixing through Radarr and Sonarr ------------------------------------------------
 
-# History events that brought a file in.
-IMPORTED = ("downloadFolderImported", "episodeFileImported", "movieFileImported")
+# History events that brought a file in (Lidarr's: trackFileImported, downloadImported).
+IMPORTED = (
+    "downloadFolderImported",
+    "episodeFileImported",
+    "movieFileImported",
+    "trackFileImported",
+    "downloadImported",
+)
 
 # The last release list shown for each report, so the name of the one picked
 # is kept in words without trusting the browser for it.
@@ -560,40 +739,95 @@ _shown: dict[int, dict[str, str]] = {}
 def _arr(db: Session, p: Problem, fix: str = "replace"):
     ok = can_fix(p)
     if not ok[fix]:
-        raise ProblemError(ok["why"] or "That report can't be fixed from here.", 422)
+        raise ProblemError(ok["why"] or tr("That report can't be fixed from here."), 422)
     service = SERVICE[p.kind]
-    cfg = config.get_config(db, service)
+    cfg = _album_server(db, p) if p.kind == KIND_MUSIC else _server(db, p.kind, _ident(p.kind, p))
     if not config.is_ready(cfg):
-        raise ProblemError(f"{service.title()} isn't connected.", 503)
+        raise ProblemError(tr("{service} isn't connected.", service=service.title()), 503)
     return config.client(service, cfg["url"], cfg["api_key"])
 
 
+def _album_server(db: Session, p: Problem) -> dict:
+    """The Lidarr with a report's album: the one it was found on, else the
+    one its request went to, else the first that has the album. Kept on the
+    report once found, so its fix is watched there."""
+    if p.server_id:
+        cfg = config.server_by_id(db, p.server_id)
+        if cfg and config.is_ready(cfg):
+            return cfg
+    servers = _lidarrs(db, p.request_id)
+    if len(servers) > 1:
+        for cfg in servers:
+            try:
+                with config.client("lidarr", cfg["url"], cfg["api_key"]) as lidarr:
+                    held = lidarr.held_album(p.foreign_id)
+            except ArrError:
+                continue
+            if held and held.get("id"):
+                p.server_id = cfg.get("id")
+                return cfg
+    cfg = servers[0] if servers else config.get_config(db, "lidarr")
+    p.server_id = cfg.get("id")
+    return cfg
+
+
+def _fix_server_id(db: Session, p: Problem) -> int | None:
+    """Which of several Radarr, Sonarr or Lidarr servers a fix is on."""
+    if p.kind == KIND_MUSIC and p.server_id:
+        return p.server_id
+    return _server(db, p.kind, _ident(p.kind, p)).get("id")
+
+
 class _Target:
-    """What a report is about in Radarr or Sonarr: the movie or show, the
-    episodes (TV), and the files on the server now."""
+    """What a report is about in Radarr, Sonarr or Lidarr: the movie, show
+    or album, the episodes (TV), and the files on the server now."""
 
     def __init__(self, app, p: Problem):
         self.p = p
         self.episodes: list[dict] = []
+        self.artist_id = None
+        if p.kind == KIND_MUSIC:
+            album = app.held_album(p.foreign_id)
+            if not album or not album.get("id"):
+                raise ProblemError(tr("Lidarr doesn't have that album."), 404)
+            self.arr_id = album["id"]
+            self.artist_id = album.get("artistId")
+            rows = app.get("/trackfile", albumId=self.arr_id) or []
+            self.files = [f for f in rows if isinstance(f, dict) and f.get("id")]
+            return
         if p.kind == KIND_MOVIE:
             movie = app.in_library(p.tmdb_id)
             if not movie:
-                raise ProblemError("Radarr doesn't have that movie.", 404)
+                raise ProblemError(tr("Radarr doesn't have that movie."), 404)
             self.arr_id = movie["id"]
             f = movie.get("movieFile") if movie.get("hasFile") else None
             self.files = [f] if f and f.get("id") else []
             return
         show = app.in_library(p.tvdb_id)
         if not show:
-            raise ProblemError("Sonarr doesn't have that show.", 404)
+            raise ProblemError(tr("Sonarr doesn't have that show."), 404)
         self.arr_id = show["id"]
         rows = app.get("/episode", seriesId=self.arr_id, seasonNumber=p.season) or []
         if p.episode is not None:
             rows = [e for e in rows if e.get("episodeNumber") == p.episode]
             if not rows:
-                raise ProblemError(f"Sonarr has no episode {p.episode} in season {p.season}.", 404)
+                raise ProblemError(
+                    tr(
+                        "Sonarr has no episode {episode} in season {season}.",
+                        episode=p.episode,
+                        season=p.season,
+                    ),
+                    404,
+                )
+        elif episode_numbers(p):
+            wanted = set(episode_numbers(p))
+            rows = [e for e in rows if e.get("episodeNumber") in wanted]
+            if not rows:
+                raise ProblemError(
+                    tr("Sonarr has none of those episodes in season {season}.", season=p.season), 404
+                )
         if not rows:
-            raise ProblemError(f"Sonarr has no season {p.season} of that show.", 404)
+            raise ProblemError(tr("Sonarr has no season {season} of that show.", season=p.season), 404)
         self.episodes = rows
         file_ids = {e["episodeFileId"] for e in rows if e.get("hasFile") and e.get("episodeFileId")}
         found = app.get("/episodefile", seriesId=self.arr_id) if file_ids else []
@@ -601,18 +835,23 @@ class _Target:
 
     @property
     def missing_only(self) -> bool:
-        """Missing episodes: nothing to block or delete, only to fetch."""
-        return self.p.type == "episodes"
+        """Missing episodes or tracks: nothing to block or delete, only to fetch."""
+        return self.p.type in ("episodes", "tracks")
 
     def release_query(self) -> dict:
+        if self.p.kind == KIND_MUSIC:
+            return {"albumId": self.arr_id}
         if self.p.kind == KIND_MOVIE:
             return {"movieId": self.arr_id}
-        if self.p.episode is not None:
+        if self.p.episode is not None or len(self.episodes) == 1:
             return {"episodeId": self.episodes[0]["id"]}
         return {"seriesId": self.arr_id, "seasonNumber": self.p.season}
 
     def watch(self) -> list[int]:
-        """The episodes that should have a new copy once the fix is done."""
+        """The episodes that should have a new copy once the fix is done
+        (none for a movie or an album: their files are checked instead)."""
+        if self.p.kind != KIND_TV:
+            return []
         if self.missing_only:
             return [e["id"] for e in self.episodes if not e.get("hasFile") and _aired(e)]
         with_files = [e["id"] for e in self.episodes if e.get("hasFile")]
@@ -646,7 +885,7 @@ def _file_name(f: dict) -> str:
 def files(db: Session, p: Problem) -> dict:
     """The files a fix would delete, so the admin sees them before saying yes.
     A book with an ebook and an audiobook has a choice of which copy."""
-    if p.kind not in AV:
+    if p.kind not in ARR:
         try:
             with _arr(db, p, "search") as app:
                 copies = _copies(app, p, _library_id(app, p))
@@ -702,6 +941,7 @@ def _release_out(r: dict) -> dict:
         "protocol": r.get("protocol"),
         "age_days": r.get("age"),
         "full_season": bool(r.get("fullSeason")),
+        "discography": bool(r.get("discography")),
         "rejected": bool(r.get("rejected")),
         "rejections": [str(x) for x in (r.get("rejections") or [])][:3],
     }
@@ -717,15 +957,32 @@ def _block_and_delete(app, t: _Target) -> list[str]:
     blocked = _block(app, t)
     if blocked:
         done.append("Blocked " + ", ".join(blocked))
+    path = {KIND_MOVIE: "/moviefile/", KIND_TV: "/episodefile/", KIND_MUSIC: "/trackfile/"}[t.p.kind]
     for f in t.files:
-        app.delete(("/moviefile/" if t.p.kind == KIND_MOVIE else "/episodefile/") + str(int(f["id"])))
-        done.append(f"Deleted {_file_name(f)}")
+        app.delete(path + str(int(f["id"])))
+    names = [_file_name(f) for f in t.files]
+    if t.p.kind == KIND_MUSIC and len(names) > 3:
+        done.append(f"Deleted {len(names)} tracks")
+    else:
+        done += [f"Deleted {n}" for n in names]
     return done
 
 
 def _block(app, t: _Target) -> list[str]:
     """Mark the grab behind each bad file failed, which blocklists it."""
-    if t.p.kind == KIND_MOVIE:
+    key = "episodeId"
+    if t.p.kind == KIND_MUSIC:
+        if not t.artist_id:
+            return []
+        history = app.get("/history/artist", artistId=t.artist_id, albumId=t.arr_id) or []
+        # An album's tracks can come from several downloads: each track's
+        # newest import (or, when Lidarr doesn't say, the newest one).
+        files = {f["id"] for f in t.files}
+        wanted = {
+            r["id"] for r in app.tracks(t.arr_id) if r.get("id") and r.get("trackFileId") in files
+        } or None
+        key = "trackId"
+    elif t.p.kind == KIND_MOVIE:
         history = app.get("/history/movie", movieId=t.arr_id) or []
         wanted = None  # the newest import is the file there now
     else:
@@ -742,11 +999,16 @@ def _block(app, t: _Target) -> list[str]:
         if wanted is None:
             downloads.append(h["downloadId"])
             break
-        ep = h.get("episodeId")
+        ep = h.get(key)
         if ep in wanted and ep not in seen:
             seen.add(ep)
             if h["downloadId"] not in downloads:
                 downloads.append(h["downloadId"])
+    if not downloads and t.p.kind == KIND_MUSIC:
+        # Lidarr didn't say which track came from where: the newest import.
+        newest = next((h for h in history if h.get("eventType") in IMPORTED and h.get("downloadId")), None)
+        if newest is not None:
+            downloads.append(newest["downloadId"])
     blocked = []
     for download in downloads:
         grab = next(
@@ -785,7 +1047,7 @@ def _started(
     p.answer = FIX_WORDS[fix]
     _log(p, PROBLEM_WORKING, admin.id, p.answer, "fix")
     db.commit()
-    log.info("Problem %s: %s started by profile %s (%s)", p.id, fix, admin.id, p.fix_detail)
+    log.info("Problem %s: %s started by user %s (%s)", p.id, fix, admin.id, p.fix_detail)
     events.problem_progress(db, p, admin.id)
     problem_files.refresh(db)
     return p
@@ -811,15 +1073,17 @@ def search(db: Session, p: Problem, admin: User, part: str | None = None) -> Pro
     """Block and delete the bad copy, then let Radarr, Sonarr, Bindarr or
     Arcadarr choose another. ``part`` says which of a book's copies (ebook
     or audiobook) when it has both."""
-    if p.kind not in AV:
+    if p.kind not in ARR:
         return _search_library(db, p, admin, part)
     try:
         with _arr(db, p) as app:
             t = _Target(app, p)
             done = _block_and_delete(app, t)
-            if p.kind == KIND_MOVIE:
+            if p.kind == KIND_MUSIC:
+                app.command("AlbumSearch", albumIds=[t.arr_id])
+            elif p.kind == KIND_MOVIE:
                 app.command("MoviesSearch", movieIds=[t.arr_id])
-            elif p.episode is not None:
+            elif p.episode is not None or episode_numbers(p):
                 app.command("EpisodeSearch", episodeIds=[e["id"] for e in t.episodes])
             else:
                 app.command("SeasonSearch", seriesId=t.arr_id, seasonNumber=p.season)
@@ -831,8 +1095,8 @@ def search(db: Session, p: Problem, admin: User, part: str | None = None) -> Pro
 
 # --- books, comics and games: Bindarr and Arcadarr ---------------------------------------
 
-PART_WORDS = {"ebook": "Ebook", "audiobook": "Audiobook", "comic": "Comic"}
-READ_ONLY = (
+PART_WORDS = {"ebook": keep("Ebook"), "audiobook": keep("Audiobook"), "comic": keep("Comic")}
+READ_ONLY = keep(
     "Arcadarr can't change the game library (it's read-only). Replace the file yourself, then Mark fixed."
 )
 
@@ -847,14 +1111,14 @@ def _library_id(app, p: Problem) -> int:
     else:
         got = (app.lookup(p.provider, p.foreign_id).get("library") or {}).get("book_id")
     if not isinstance(got, int):
-        raise ProblemError(f"{SERVICE[p.kind].title()} doesn't have it any more.", 404)
+        raise ProblemError(tr("{service} doesn't have it any more.", service=SERVICE[p.kind].title()), 404)
     return got
 
 
 def _update_needed(app, e: ArrError) -> ProblemError | None:
     """An older Bindarr or Arcadarr has no such address."""
-    if e.status == 404 and str(e).endswith("Not Found."):
-        return ProblemError(f"{app.name.title()} needs an update to search again from here.", 502)
+    if e.status == 404 and e.detail == "Not Found":
+        return ProblemError(tr("{app} needs an update to search again from here.", app=app.name.title()), 502)
     return None
 
 
@@ -874,18 +1138,18 @@ def _copies(app, p: Problem, item_id: int) -> list[dict]:
     found = [f for f in data.get("files") or [] if isinstance(f, dict) and isinstance(f.get("name"), str)]
     if p.kind == KIND_GAME and found and data.get("read_only"):
         # Arcadarr's library is mounted read-only: nothing to do here.
-        raise ProblemError(READ_ONLY, 409)
+        raise ProblemError(tr(READ_ONLY), 409)
     if p.kind == KIND_GAME:
-        copies = [{"part": None, "label": "Game", "files": [f["name"] for f in found]}] if found else []
+        copies = [{"part": None, "label": tr("Game"), "files": [f["name"] for f in found]}] if found else []
     else:
         parts = ("comic",) if p.kind == KIND_COMIC else ("ebook", "audiobook")
         copies = [
-            {"part": f["format"], "label": PART_WORDS[f["format"]], "files": [f["name"]]}
+            {"part": f["format"], "label": tr(PART_WORDS[f["format"]]), "files": [f["name"]]}
             for f in found
             if f.get("format") in parts
         ]
     if not copies:
-        raise ProblemError(f"{SERVICE[p.kind].title()} has no copy of it any more.", 404)
+        raise ProblemError(tr("{service} has no copy of it any more.", service=SERVICE[p.kind].title()), 404)
     return copies
 
 
@@ -914,7 +1178,7 @@ def _search_library(db: Session, p: Problem, admin: User, part: str | None) -> P
                     if part is None and len(parts) == 1:
                         part = parts[0]
                     if part not in parts:
-                        raise ProblemError("Which copy: the ebook or the audiobook?", 422)
+                        raise ProblemError(tr("Which copy: the ebook or the audiobook?"), 422)
                     answer = (
                         app.post(f"/books/{item_id}/search-again", {"format": part, "reason": reason}) or {}
                     )
@@ -922,7 +1186,7 @@ def _search_library(db: Session, p: Problem, admin: User, part: str | None) -> P
                     deleted = [answer["deleted"]] if isinstance(answer.get("deleted"), str) else []
             except ArrError as e:
                 if p.kind == KIND_GAME and e.status == 409:
-                    raise ProblemError(READ_ONLY, 409) from e
+                    raise ProblemError(tr(READ_ONLY), 409) from e
                 better = _update_needed(app, e)
                 if better is None:
                     raise
@@ -985,6 +1249,22 @@ def _arrived_episodes(app, p: Problem) -> bool:
     return all(added.get(fid) is not None and added[fid] >= start for fid in file_ids)
 
 
+def _arrived_album(app, p: Problem) -> bool:
+    """A track came in since the fix started; for missing tracks, the album
+    is whole too (a copy still missing some leaves the report open)."""
+    start = _aware(p.fix_at)
+    rows = app.get("/trackfile", albumId=p.fix_arr_id) or []
+    added = [_parse(f.get("dateAdded")) for f in rows if isinstance(f, dict)]
+    if not any(when is not None and when >= start for when in added):
+        return False
+    if p.type != "tracks":
+        return True
+    stats = (app.get(f"/album/{p.fix_arr_id}") or {}).get("statistics") or {}
+    # trackCount leaves out an unmonitored album's missing tracks; totalTrackCount doesn't.
+    total = int(stats.get("totalTrackCount") or stats.get("trackCount") or 0)
+    return not total or int(stats.get("trackFileCount") or 0) >= total
+
+
 def _arrived_book(app, p: Problem) -> bool:
     """Search again deleted the bad copy, so any copy of that format is new."""
     data = app.get(f"/books/{p.fix_arr_id}/files") or {}
@@ -1001,15 +1281,22 @@ ARRIVED = {
     KIND_TV: _arrived_episodes,
     KIND_BOOK: _arrived_book,
     KIND_COMIC: _arrived_book,
+    KIND_MANGA: _arrived_book,
     KIND_GAME: _arrived_game,
+    KIND_MUSIC: _arrived_album,
 }
 
 
-def check_fixes(db: Session, service: str, app) -> int:
+def check_fixes(db: Session, service: str, app, server_id: int | None = None) -> int:
     """Close the reports whose new copy has arrived, and tell the person who
-    reported each. Returns how many closed."""
+    reported each. Returns how many closed. With ``server_id`` (one of
+    several Radarr, Sonarr or Lidarr servers), only the reports about what
+    that server has."""
     closed = 0
+    several = server_id is not None and len(config.servers(db, service, False, ready=True)) > 1
     for p in fixing(db, service):
+        if several and _fix_server_id(db, p) != server_id:
+            continue
         try:
             arrived = ARRIVED[p.kind](app, p)
         except ArrError as e:

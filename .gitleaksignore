@@ -1,0 +1,14 @@
+# gitleaks findings checked by hand: made-up keys in the tests (Radarr, Sonarr, TMDB,
+# Bindarr, Arcadarr and Ombi stand-ins, and a wrong TMDB key) that only ever reach the tests'
+# own stand-in servers. They are in the public history (Requestarr 0.9.0, the first public
+# commit), so each is listed by its exact fingerprint (commit:file:rule:line). The test
+# folders are not left out: anything new there is still checked. Those lines now hold
+# values that don't look like keys, so later commits have nothing to list.
+09e8e0dff183bd135cb3b7168d11e212d69f23c0:backend/tests/fake_apps.py:generic-api-key:13
+09e8e0dff183bd135cb3b7168d11e212d69f23c0:backend/tests/fake_apps.py:generic-api-key:14
+09e8e0dff183bd135cb3b7168d11e212d69f23c0:backend/tests/fake_arr.py:generic-api-key:13
+09e8e0dff183bd135cb3b7168d11e212d69f23c0:backend/tests/fake_arr.py:generic-api-key:14
+09e8e0dff183bd135cb3b7168d11e212d69f23c0:backend/tests/fake_tmdb.py:generic-api-key:9
+09e8e0dff183bd135cb3b7168d11e212d69f23c0:backend/tests/test_discover.py:generic-api-key:111
+09e8e0dff183bd135cb3b7168d11e212d69f23c0:backend/tests/test_ombi.py:generic-api-key:21
+09e8e0dff183bd135cb3b7168d11e212d69f23c0:frontend/src/pages.test.jsx:generic-api-key:1607

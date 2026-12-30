@@ -38,22 +38,34 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from ..db import SessionLocal
-from ..models import KIND_BOOK, KIND_MOVIE, KIND_TV, OPEN_STATUSES, MediaRequest, SavedList, utcnow
-from . import catalog, config, tmdb
+from ..models import (
+    KIND_BOOK,
+    KIND_MOVIE,
+    KIND_MUSIC,
+    KIND_TV,
+    OPEN_STATUSES,
+    MediaRequest,
+    SavedList,
+    utcnow,
+)
+from . import anime, catalog, config, library, listenbrainz, music, progress, regional, search_cache, tmdb
 from .arr import ArrError, book_result, series_result
+from .words import keep, say, tr
 
 log = logging.getLogger(__name__)
 
 ROWS = (
-    ("trending", KIND_MOVIE, "Trending movies"),
-    ("popular", KIND_MOVIE, "Popular movies"),
-    ("trending", KIND_TV, "Trending TV"),
-    ("popular", KIND_TV, "Popular TV"),
+    ("trending", KIND_MOVIE, keep("Trending movies")),
+    ("popular", KIND_MOVIE, keep("Popular movies")),
+    ("anime", KIND_MOVIE, keep("Popular anime movies")),
+    ("trending", KIND_TV, keep("Trending TV")),
+    ("popular", KIND_TV, keep("Popular TV")),
+    ("anime", KIND_TV, keep("Popular anime")),
 )
 SERVICE = {KIND_MOVIE: "radarr", KIND_TV: "sonarr"}
 PER_ROW = 20
 PAGES = {KIND_MOVIE: 2, KIND_TV: 1}
-ROW_TTL = {"trending": 6 * 3600, "popular": 24 * 3600}  # TMDB's lists, by row
+ROW_TTL = {"trending": 6 * 3600, "popular": 24 * 3600, "anime": 24 * 3600}  # TMDB's lists, by row
 REFRESH_MINUTES = 15  # the background refresh (main.py) runs this often
 # The refresh reads each library every REFRESH_MINUTES. A page asks for a
 # new read only when the copy is older than LIBRARY_TTL (the refresh has
@@ -66,7 +78,8 @@ SYNC = False  # tests: read libraries in the request instead of a thread
 
 OPEN_LIBRARY = "https://openlibrary.org"
 # (id, Open Library's period, row title)
-BOOK_ROWS = (("trending", "daily", "Trending books"), ("popular", "weekly", "Popular books"))
+BOOK_ROWS = (("trending", "daily", keep("Trending books")), ("popular", "weekly", keep("Popular books")))
+ALBUM_TITLE = keep("Popular albums")
 BOOK_TTL = 6 * 3600  # pull the lists again after six hours
 # A page uses a saved list until it's PAGE_SLACK times its age limit; the
 # background refresh renews it at the limit, so pages don't wait on it.
@@ -113,6 +126,10 @@ def clear_caches(tmdb_rows_only: bool = False) -> None:
             _library.clear()
             _failed.clear()
             _again.clear()
+    if not tmdb_rows_only:
+        # Its saved list goes with the others below.
+        listenbrainz.forget()
+        music.forget_held()
     try:
         with SessionLocal() as db:
             q = delete(SavedList)
@@ -179,10 +196,12 @@ def _year(date: str | None) -> int | None:
 
 
 def _tmdb_row(tm: tmdb.Tmdb, fp: str, which: str, kind: str, slack: float = PAGE_SLACK) -> list[dict]:
-    """TMDB's list for a row: the saved one while it's younger than slack
-    times its age limit, else a new one. If TMDB doesn't answer, the saved
-    one is used while there is one."""
-    key = (fp, which, kind)
+    """TMDB's list for a row, in the client's language and country: the
+    saved one while it's younger than slack times its age limit, else a new
+    one. If TMDB doesn't answer, the saved one is used while there is one."""
+    place = regional.Place(tm.language, tm.region or regional.DEFAULT_REGION)
+    # US English rows keep the key they had before languages came in.
+    key = (fp, which, kind) if place.is_default else (fp, which, kind, place.tag)
     now = time.time()
     with _lock:
         hit = _rows.get(key)
@@ -237,7 +256,7 @@ def _read_library(key: tuple[str, str], cfg: dict, load, changed: bool = False) 
         except Exception:
             log.exception("Discover: reading %s's library failed", service.title())
             with _lock:
-                _failed[key] = ArrError(f"Couldn't read {service.title()}'s library.")
+                _failed[key] = ArrError(say("Couldn't read {service}'s library.", service=service.title()))
 
     def work() -> None:
         try:
@@ -282,65 +301,204 @@ def _cached_library(service: str, cfg: dict, load) -> dict:
         return hit[1]
     if not _read_library(key, cfg, load).wait(COLD_WAIT):
         raise ArrError(
-            f"Still reading {service.title()}'s library: it's slow to answer right now. "
-            "Try again in a minute."
+            tr(
+                "Still reading {service}'s library: it's slow to answer right now. Try again in a minute.",
+                service=service.title(),
+            )
         )
     with _lock:
         hit = _library.get(key)
         failed = _failed.get(key)
     if hit is None:
-        raise failed or ArrError(f"Couldn't read {service.title()}'s library.")
+        raise failed or ArrError(tr("Couldn't read {service}'s library.", service=service.title()))
     return hit[1]
 
 
 def _load_movies(radarr) -> dict[int, dict]:
-    return {
-        tmdb_id: {"has_file": bool(m.get("hasFile")), "monitored": bool(m.get("monitored"))}
-        for tmdb_id, m in radarr.library().items()
-    }
+    return {tmdb_id: _movie_have(m) for tmdb_id, m in radarr.library().items()}
+
+
+def _movie_have(m: dict) -> dict:
+    have = {"has_file": bool(m.get("hasFile")), "monitored": bool(m.get("monitored"))}
+    if have["monitored"] and not have["has_file"]:
+        # Not out yet, or being looked for (the badge says which).
+        have["waiting"] = progress.movie_waiting(m)
+    return have
 
 
 def _load_shows(sonarr) -> dict[int, dict]:
-    # Only the seasons: that's all Discover looks at, and it keeps the
-    # saved copy small.
-    return {tvdb_id: {"seasons": series_result(s)["seasons"]} for tvdb_id, s in sonarr.library().items()}
+    return {tvdb_id: _show_have(s) for tvdb_id, s in sonarr.library().items()}
+
+
+def _show_have(s: dict) -> dict:
+    # Only the seasons (and what Sonarr is still waiting for): that's all
+    # the pages look at, and it keeps the saved copy small.
+    r = series_result(s)
+    have = {"seasons": r["seasons"]}
+    if r["waiting"]:
+        have["waiting"] = r["waiting"]
+    return have
 
 
 LOADERS = {"radarr": _load_movies, "sonarr": _load_shows}
 
 
+def _better_movie(a: dict, b: dict) -> dict:
+    """Of two servers' copies of a movie: the one with the file, or the
+    one looking for it."""
+    rank = lambda m: (m.get("has_file", False), m.get("monitored", False))  # noqa: E731
+    return b if rank(b) > rank(a) else a
+
+
+def _better_show(a: dict, b: dict) -> dict:
+    """Two servers' copies of a show, season by season: the most episodes
+    of each."""
+    seasons: dict[int, dict] = {s["number"]: s for s in a.get("seasons") or []}
+    for s in b.get("seasons") or []:
+        mine = seasons.get(s["number"])
+        if mine is None:
+            seasons[s["number"]] = s
+            continue
+        best = (
+            s if (s.get("complete"), s.get("have", 0)) > (mine.get("complete"), mine.get("have", 0)) else mine
+        )
+        seasons[s["number"]] = best | {"monitored": bool(mine.get("monitored") or s.get("monitored"))}
+    out = {"seasons": [seasons[n] for n in sorted(seasons)]}
+    waiting = a.get("waiting") or b.get("waiting")
+    if waiting:
+        out["waiting"] = waiting
+    return out
+
+
+MERGE = {"radarr": _better_movie, "sonarr": _better_show}
+
+
+def _on_servers(db: Session, service: str, four_k: bool = False) -> dict[int, dict]:
+    """What the service's servers have (its 4K ones with ``four_k``), read
+    together: a title on any of them is on the server. A server that can't
+    be read is left out while another can be."""
+    merged: dict[int, dict] = {}
+    problem: ArrError | None = None
+    read = 0
+    for cfg in config.servers(db, service, four_k, ready=True):
+        try:
+            library = _cached_library(service, cfg, LOADERS[service])
+        except ArrError as e:
+            log.info("Discover: %s (%s) can't be read: %s", cfg["name"], service, e)
+            problem = problem or e
+            continue
+        read += 1
+        for ident, have in library.items():
+            merged[ident] = MERGE[service](merged[ident], have) if ident in merged else have
+    if problem and not read:
+        raise problem
+    return merged
+
+
+def server_with(db: Session, service: str, ident: int | None) -> dict:
+    """The Radarr or Sonarr (not 4K) that has this movie or show, the one
+    with its files first; the default one when none has it, or when only
+    one is connected."""
+    default = config.get_config(db, service)
+    cfgs = config.servers(db, service, False, ready=True)
+    if ident is None or len(cfgs) < 2:
+        return default
+    best, best_rank = None, None
+    for cfg in cfgs:
+        try:
+            have = _cached_library(service, cfg, LOADERS[service]).get(ident)
+        except ArrError:
+            continue
+        if not have:
+            continue
+        if service == "radarr":
+            rank = (bool(have.get("has_file")), bool(have.get("monitored")))
+        else:
+            seasons = have.get("seasons") or []
+            rank = (sum(s.get("have", 0) for s in seasons), any(s.get("monitored") for s in seasons))
+        if best_rank is None or rank > best_rank:
+            best, best_rank = cfg, rank
+    return best or default
+
+
 def _movies_on_server(db: Session) -> dict[int, dict]:
-    return _cached_library("radarr", config.get_config(db, "radarr"), _load_movies)
+    return _on_servers(db, "radarr")
 
 
 def _shows_on_server(db: Session) -> dict[int, dict]:
-    return _cached_library("sonarr", config.get_config(db, "sonarr"), _load_shows)
+    return _on_servers(db, "sonarr")
+
+
+def movies_in_4k(db: Session) -> dict[int, dict]:
+    """What the 4K Radarr servers have."""
+    return _on_servers(db, "radarr", True)
+
+
+def shows_in_4k(db: Session) -> dict[int, dict]:
+    return _on_servers(db, "sonarr", True)
+
+
+def movies_available(db: Session) -> dict[int, dict]:
+    """What the pages count as on the server: Radarr's (not 4K) servers,
+    and movies Plex, Jellyfin or Emby has even when Radarr doesn't
+    (``media``: which one)."""
+    out = dict(_movies_on_server(db))
+    for tmdb_id, kind in library.movies_on_media().items():
+        have = out.get(tmdb_id)
+        if not (have and have.get("has_file")):
+            out[tmdb_id] = (have or {"monitored": False}) | {"has_file": True, "media": kind}
+    return out
+
+
+def shows_available(db: Session) -> dict[int, dict]:
+    """Sonarr's (not 4K) servers, and the seasons Plex, Jellyfin or Emby
+    has episodes of. A show only a library has says ``media_only``: its
+    seasons are only the ones there, so it can't be called complete."""
+    out = dict(_shows_on_server(db))
+    for tvdb_id, seasons in library.shows_on_media().items():
+        have = out.get(tvdb_id)
+        merged = library.add_media_seasons((have or {}).get("seasons") or [], seasons, add_new=True)
+        out[tvdb_id] = (have or {"media_only": True}) | {"seasons": merged}
+    return out
 
 
 def library_changed(service: str) -> None:
-    """A webhook from Radarr or Sonarr (a download finished, say): read that
-    library again in the background, so Discover stops offering what just
+    """A webhook from Radarr or Sonarr (a download finished, say): read those
+    libraries again in the background, so Discover stops offering what just
     arrived. Only once Discover has a copy to refresh."""
     if service not in LOADERS:
         return
+    # Searches kept from before it arrived would still say it's coming.
+    search_cache.forget({"radarr": KIND_MOVIE, "sonarr": KIND_TV}[service])
     with SessionLocal() as db:
-        cfg = config.get_config(db, service)
-    if not config.is_ready(cfg):
-        return
-    key = (service, cfg["url"])
-    if _saved_library(key) is None:
-        return
-    _read_library(key, cfg, LOADERS[service], changed=True)
+        cfgs = config.servers(db, service, ready=True)
+    for cfg in cfgs:
+        key = (service, cfg["url"])
+        if _saved_library(key) is None:
+            continue
+        _read_library(key, cfg, LOADERS[service], changed=True)
+
+
+def servers_changed(service: str) -> None:
+    """A Radarr, Sonarr or Lidarr was added, changed or removed: searches
+    kept from before ask the servers there are now, and Popular albums ask
+    Lidarr again."""
+    if service in LOADERS:
+        search_cache.forget({"radarr": KIND_MOVIE, "sonarr": KIND_TV}[service])
+    if service == "lidarr":
+        music.forget_held()
 
 
 def _asked(db: Session, kind: str) -> set[int]:
     col = MediaRequest.tmdb_id if kind == KIND_MOVIE else MediaRequest.tvdb_id
-    stmt = select(col).where(MediaRequest.kind == kind, MediaRequest.status.in_(OPEN_STATUSES))
+    stmt = select(col).where(
+        MediaRequest.kind == kind, MediaRequest.status.in_(OPEN_STATUSES), MediaRequest.redo.is_(False)
+    )
     return {v for v in db.scalars(stmt) if v}
 
 
 def _movie_items(db: Session, raw: list[dict]) -> list[dict]:
-    library = _movies_on_server(db)
+    library = movies_available(db)
     asked = _asked(db, KIND_MOVIE)
     items = []
     for m in raw:
@@ -357,6 +515,7 @@ def _movie_items(db: Session, raw: list[dict]) -> list[dict]:
                 "poster": tmdb.poster(m.get("poster_path")),
                 "overview": (m.get("overview") or "")[:600],
                 "state": "requested" if tid in asked or (have and have["monitored"]) else "none",
+                "waiting": (have or {}).get("waiting"),
             }
         )
     return items
@@ -401,7 +560,7 @@ def _tvdb_ids(tm: tmdb.Tmdb, tmdb_ids: list[int]) -> dict[int, int | None]:
 
 def _tv_items(db: Session, tm: tmdb.Tmdb, raw: list[dict]) -> list[dict]:
     tvdb = _tvdb_ids(tm, [t["id"] for t in raw])
-    library = _shows_on_server(db)
+    library = shows_available(db)
     asked = _asked(db, KIND_TV)
     items = []
     for t in raw:
@@ -410,7 +569,7 @@ def _tv_items(db: Session, tm: tmdb.Tmdb, raw: list[dict]) -> list[dict]:
             continue
         show = library.get(tvdb_id)
         seasons = (show or {}).get("seasons") or []
-        if seasons and all(s["complete"] for s in seasons):
+        if seasons and all(s["complete"] for s in seasons) and not show.get("media_only"):
             continue
         busy = bool(seasons) and all(s["complete"] or s["monitored"] for s in seasons)
         items.append(
@@ -426,6 +585,7 @@ def _tv_items(db: Session, tm: tmdb.Tmdb, raw: list[dict]) -> list[dict]:
                 # picker shows which.
                 "in_library": show is not None,
                 "state": "requested" if tvdb_id in asked or busy else "none",
+                "waiting": (show or {}).get("waiting"),
             }
         )
     return items
@@ -463,7 +623,9 @@ def _open_library(period: str, slack: float = PAGE_SLACK) -> list[dict]:
         log.info("Discover: Open Library's %s list: %s", period, e)
         if hit:
             return hit[1]
-        raise BookListProblem("Open Library didn't answer. Pull down to try again in a few minutes.") from e
+        raise BookListProblem(
+            tr("Open Library didn't answer. Pull down to try again in a few minutes.")
+        ) from e
     books, seen = [], set()
     for w in works:
         work = str(w.get("key") or "").rsplit("/", 1)[-1]
@@ -511,9 +673,9 @@ def _book_items(db: Session, books: list[dict], skip: set[str]) -> list[dict]:
         log.info("Discover: couldn't ask Bindarr which books it has: %s", e)
         libraries = [None] * len(books)
     items = []
-    for b, library in zip(books, libraries, strict=False):
+    for b, held in zip(books, libraries, strict=False):
         catalog.remember_book(b)
-        item = catalog.book_states(db, book_result(b | {"library": library}))
+        item = catalog.book_states(db, book_result(b | {"library": held}))
         if item["state"] != "available":
             items.append(item)
     return items
@@ -524,7 +686,13 @@ def _book_rows(db: Session, which_row: str | None = None) -> dict:
         return {"ready": False, "rows": []}
     out, shown = [], set()
     for which, period, title in BOOK_ROWS:
-        row = {"id": f"{which}-{KIND_BOOK}", "kind": KIND_BOOK, "title": title, "items": [], "error": None}
+        row = {
+            "id": f"{which}-{KIND_BOOK}",
+            "kind": KIND_BOOK,
+            "title": tr(title),
+            "items": [],
+            "error": None,
+        }
         try:
             row["items"] = _book_items(db, _open_library(period), shown)[:PER_ROW]
             # A book in both lists shows once, in the first.
@@ -538,25 +706,73 @@ def _book_rows(db: Session, which_row: str | None = None) -> dict:
     return {"ready": True, "rows": out}
 
 
-def rows(db: Session, kind: str | None = None, which_row: str | None = None) -> dict:
+def _album_rows(db: Session, which_row: str | None = None) -> dict:
+    """Music has one row, Popular albums, from ListenBrainz. Off (an admin's
+    switch): "off", and no row. No list yet (ListenBrainz hasn't answered
+    once): no row."""
+    if not config.is_ready(config.get_config(db, "lidarr")):
+        return {"ready": False, "rows": []}
+    if which_row not in (None, "popular"):
+        return {"ready": True, "rows": []}
+    if not listenbrainz.is_on(db):
+        return {"ready": True, "off": True, "rows": []}
+    albums = listenbrainz.popular(db)
+    if not albums:
+        return {"ready": True, "rows": []}
+    row = {
+        "id": f"popular-{KIND_MUSIC}",
+        "kind": KIND_MUSIC,
+        "title": tr(ALBUM_TITLE),
+        "items": music.popular_rows(db, albums, PER_ROW),
+        "error": None,
+    }
+    return {"ready": True, "rows": [row]}
+
+
+def _shows(db: Session, which: str, service: str) -> bool:
+    """Whether a TMDB row shows: its app is connected, and for Popular
+    anime, any ready server of it (not a 4K one) does something of its
+    own with anime (a folder and profile, or tags), since a rule may send
+    anime there."""
+    if not config.is_ready(config.get_config(db, service)):
+        return False
+    return which != "anime" or any(
+        anime.has_settings(c) for c in config.servers(db, service, False, ready=True)
+    )
+
+
+def rows(
+    db: Session, kind: str | None = None, which_row: str | None = None, place: regional.Place | None = None
+) -> dict:
     """Every row of ``kind`` (movies and TV when not given) whose app is
     connected, or only the Trending or Popular one (which_row), so a page
     can show its first row before the others are ready. A row that can't
-    be loaded says why instead of failing the page."""
+    be loaded says why instead of failing the page. Titles come in the
+    place's language and Popular follows its country (the server's place
+    when not given)."""
     if kind == KIND_BOOK:
         return _book_rows(db, which_row)
+    if kind == KIND_MUSIC:
+        return _album_rows(db, which_row)
     key = tmdb.get_key(db)
     if not key:
         return {"ready": False, "rows": []}
+    place = place or regional.server_place(db)
     fp = _fingerprint(key)
     out = []
-    with tmdb.Tmdb(key, transport=config.TRANSPORT) as tm:
+    with tmdb.Tmdb(key, transport=config.TRANSPORT, language=place.language, region=place.region) as tm:
         for which, row_kind, title in ROWS:
             if kind and row_kind != kind or which_row and which != which_row:
                 continue
-            if not config.is_ready(config.get_config(db, SERVICE[row_kind])):
+            if not _shows(db, which, SERVICE[row_kind]):
                 continue
-            row = {"id": f"{which}-{row_kind}", "kind": row_kind, "title": title, "items": [], "error": None}
+            row = {
+                "id": f"{which}-{row_kind}",
+                "kind": row_kind,
+                "title": tr(title),
+                "items": [],
+                "error": None,
+            }
             try:
                 raw = _tmdb_row(tm, fp, which, row_kind)
                 items = _movie_items(db, raw) if row_kind == KIND_MOVIE else _tv_items(db, tm, raw)
@@ -573,27 +789,43 @@ def refresh() -> None:
     libraries again and renew each list that has reached its age limit, so
     pages find them ready instead of waiting."""
     with SessionLocal() as db:
-        cfgs = {service: config.get_config(db, service) for service in LOADERS}
+        shown = {(which, kind) for which, kind, _ in ROWS if _shows(db, which, SERVICE[kind])}
+        every = [(service, c) for service in LOADERS for c in config.servers(db, service, ready=True)]
         key = tmdb.get_key(db)
         books = config.is_ready(config.get_config(db, "bindarr"))
-    for service, cfg in cfgs.items():
-        if config.is_ready(cfg):
-            _read_library((service, cfg["url"]), cfg, LOADERS[service])
+        albums = config.is_ready(config.get_config(db, "lidarr")) and listenbrainz.is_on(db)
+        # The server's language and country, and the ones people picked.
+        places = regional.in_use(db)
+    for service, cfg in every:
+        _read_library((service, cfg["url"]), cfg, LOADERS[service])
     if key:
         fp = _fingerprint(key)
-        with tmdb.Tmdb(key, transport=config.TRANSPORT) as tm:
-            for which, kind, title in ROWS:
-                if not config.is_ready(cfgs[SERVICE[kind]]):
-                    continue
-                try:
-                    raw = _tmdb_row(tm, fp, which, kind, slack=1)
-                    if kind == KIND_TV:
-                        _tvdb_ids(tm, [t["id"] for t in raw])
-                except tmdb.TmdbError as e:
-                    log.info("Discover refresh, %s: %s", title, e)
+        for place in places:
+            with tmdb.Tmdb(
+                key, transport=config.TRANSPORT, language=place.language, region=place.region
+            ) as tm:
+                for which, kind, title in ROWS:
+                    if (which, kind) not in shown:
+                        continue
+                    try:
+                        raw = _tmdb_row(tm, fp, which, kind, slack=1)
+                        if kind == KIND_TV:
+                            _tvdb_ids(tm, [t["id"] for t in raw])
+                    except tmdb.TmdbError as e:
+                        log.info("Discover refresh, %s (%s): %s", title, place.tag, e)
     if books:
         for _, period, title in BOOK_ROWS:
             try:
                 _open_library(period, slack=1)
             except BookListProblem as e:
                 log.info("Discover refresh, %s: %s", title, e)
+    if albums:
+        # Once a day (the list's own age limit); a failure keeps the old list.
+        # Then Lidarr is asked about its albums, so pages find that ready.
+        with SessionLocal() as db:
+            found = listenbrainz.popular(db, slack=1)
+            if found:
+                try:
+                    music.popular_rows(db, found, PER_ROW, wait=True)
+                except ArrError as e:
+                    log.info("Discover refresh, Popular albums: %s", e)

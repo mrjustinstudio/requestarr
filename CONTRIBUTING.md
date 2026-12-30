@@ -6,7 +6,9 @@ Thanks for helping. Bug reports, ideas and pull requests are all welcome.
 
 - **Bugs and ideas:** open an issue with the form, so the details are there.
 - **Bigger changes:** open an issue first, so nobody builds something that won't fit.
-- **Security problems:** email instead; see [SECURITY.md](SECURITY.md).
+- **Security problems:** report them privately (the Security tab's **Report a vulnerability**, or email), not in an issue; see [SECURITY.md](SECURITY.md).
+- **Translations:** fix wording or add a language with plain JSON files; see
+  [TRANSLATING.md](TRANSLATING.md).
 
 ## Run it from source
 
@@ -48,9 +50,28 @@ npm test
 npm run build
 ```
 
+Deeper checks (`.github/workflows/quality.yml`) run after a merge and each week: gitleaks,
+Semgrep, Trivy, who each route answers, Schemathesis, OWASP ZAP, the browser journeys with axe
+(`frontend/e2e/`) and Lighthouse. To run the journeys yourself, start a new copy with an empty
+data folder (they make its first admin), then:
+
+```sh
+cd frontend
+npm install --no-save @playwright/test@1.66.1 @axe-core/playwright@4.14.1
+npx playwright install chromium
+REQUESTARR_URL=http://127.0.0.1:7979 npx playwright test --config e2e/playwright.config.js
+```
+
+- Changed a colour? Check it in both looks (My account, Appearance). The light look swaps the
+  palette in `frontend/src/index.css`; words need 4.5:1 contrast against what's behind them.
+- Changed the icon? Run `node scripts/make-icons.mjs` from `frontend/` and commit what it writes
+  in `public/`.
 - Changed an app-key route (`/api/service/...`)? Run `python scripts/export_openapi.py` from
   `backend/`; a test fails until `docs/openapi.json` matches.
 - Add tests for what you change, and for any security change always.
+- Changed the database (a table or column in `models.py`)? Add a numbered step to
+  `backend/requestarr/migrations.py` as well. `tests/test_migrations.py` upgrades a database made
+  by 0.9.0 and fails until a step makes it match a new one.
 - Add a line to `CHANGELOG.md` under the next version.
 
 ## Style

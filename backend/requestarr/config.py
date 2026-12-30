@@ -1,6 +1,10 @@
+import re
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+URL_BASE_PART = re.compile(r"[A-Za-z0-9._~-]+")
 
 
 class Settings(BaseSettings):
@@ -33,6 +37,35 @@ class Settings(BaseSettings):
     # How often data/reports/updates/ is read for report changes, in
     # seconds (0 turns it off).
     report_inbox_seconds: int = 30
+    # How often the download queues are read while something is
+    # downloading, for the status badges (0 = off).
+    live_seconds: int = 15
+    # How often the Plex, Jellyfin and Emby libraries are read, in seconds
+    # (0 turns it off).
+    library_seconds: int = 3600
+    # How often Plex's play history is read for what each profile watched,
+    # in seconds (0 turns it off; so does the switch in Settings).
+    watch_seconds: int = 900
+    # The daily backup and the new-version check (false: neither timer runs;
+    # tests turn them off). Each also has its own switch in Settings.
+    timers_on: bool = True
+    # A sub-path to serve everything under, for a reverse proxy that puts
+    # Requestarr at https://example.com/requestarr: then set "/requestarr".
+    # The proxy passes the path on as it is (it doesn't strip it). Empty, the
+    # default, serves at the root.
+    url_base: str = ""
+
+    @field_validator("url_base")
+    @classmethod
+    def _clean_url_base(cls, value: str) -> str:
+        parts = [p for p in value.strip().split("/") if p]
+        for part in parts:
+            if not URL_BASE_PART.fullmatch(part) or part in (".", ".."):
+                raise ValueError(
+                    f"REQUESTARR_URL_BASE can only have letters, digits, - _ . ~ and slashes, like /requestarr "
+                    f"(got {value!r})"
+                )
+        return "".join(f"/{p}" for p in parts)
 
     @property
     def db_path(self) -> Path:

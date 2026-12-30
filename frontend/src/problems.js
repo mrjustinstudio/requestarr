@@ -1,5 +1,6 @@
 // Problem reports: what can be reported, the reasons for each kind, and
 // the words the Problems page uses for a replacement.
+import { t, tp } from './i18n.js';
 
 // What the server needs to find something on the server, or null when it
 // isn't there (nothing to report yet).
@@ -18,6 +19,14 @@ export function onServer(item) {
   if (item.kind === 'comic' && item.scope === 'issue' && item.state === 'available' && item.target) {
     return { kind: 'comic', provider: 'comicvine', foreign_id: item.target };
   }
+  // An album with tracks in Lidarr (one only a media server has can't be fixed here).
+  if (item.kind === 'music' && item.scope === 'album' && item.tracks_have > 0) {
+    return { kind: 'music', provider: 'musicbrainz', foreign_id: item.foreign_id };
+  }
+  // A manga series with volumes in Bindarr.
+  if (item.kind === 'manga' && item.have > 0) {
+    return { kind: 'manga', provider: 'anilist', foreign_id: item.foreign_id };
+  }
   return null;
 }
 
@@ -26,10 +35,10 @@ export function onServer(item) {
 export function reasonsFor(types, kind) {
   const fit = types.filter((t) => t.kinds.includes(kind));
   return fit
-    .map((t) => ({
-      type: t.type,
-      label: t.type === 'other' ? 'Other: type your own' : t.labels?.[kind] || t.label,
-      noteNeeded: t.note_needed ?? t.type === 'other',
+    .map((reason) => ({
+      type: reason.type,
+      label: reason.type === 'other' ? t('Other: type your own') : reason.labels?.[kind] || reason.label,
+      noteNeeded: reason.note_needed ?? reason.type === 'other',
     }))
     .sort((a, b) => (a.type === 'other') - (b.type === 'other'));
 }
@@ -50,10 +59,10 @@ export function releaseLine(r) {
     sizeWords(r.size),
     r.languages?.length ? r.languages.join(', ') : null,
     r.protocol === 'torrent' && r.seeders !== null && r.seeders !== undefined
-      ? `${r.seeders} ${r.seeders === 1 ? 'seeder' : 'seeders'}`
+      ? tp(r.seeders, '{n} seeder', '{n} seeders')
       : null,
     r.indexer,
-    r.age_days !== null && r.age_days !== undefined ? `${r.age_days} ${r.age_days === 1 ? 'day' : 'days'} old` : null,
+    r.age_days !== null && r.age_days !== undefined ? tp(r.age_days, '{n} day old', '{n} days old') : null,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -62,5 +71,5 @@ export function releaseLine(r) {
 // "S01E02.mkv" or "S01E01.mkv, S01E02.mkv and 8 more"
 export function filesWords(files) {
   if (files.length <= 3) return files.join(', ');
-  return `${files.slice(0, 2).join(', ')} and ${files.length - 2} more`;
+  return t('{files} and {more} more', { files: files.slice(0, 2).join(', '), more: files.length - 2 });
 }

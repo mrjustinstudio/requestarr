@@ -3,9 +3,13 @@ import { Link } from 'react-router';
 import { api } from '../api.js';
 import { FORMAT_CHOICES, bookKinds, formatsFor, formatsKey, formatsLine, requestWord, seriesLine, startChoice } from '../books.js';
 import { KindIcon } from './KindIcon.jsx';
+import StatusBadge, { BadgeProgress } from './StatusBadge.jsx';
+import PlayLink from './PlayLink.jsx';
 import { JOIN_HINT, authorPath, canTick, titlePath } from '../kinds.js';
+import { N, labels, t, tp } from '../i18n.js';
+import { LoadingLines } from './PageStates.jsx';
 
-const STATE_LABEL = { available: 'On the server', requested: 'Requested', downloading: 'Downloading' };
+const STATE_LABEL = labels({ available: N('On the server'), requested: N('Requested'), downloading: N('Downloading') });
 
 // The year (and series or pages), then what's here already, green when
 // it's on the server.
@@ -24,16 +28,21 @@ function YearLine({ parts, book }) {
 
 // "by" and each author, opening their page.
 function Authors({ book }) {
-  if (!book.authors?.length) return book.author ? <p className="truncate text-sm text-zinc-400">by {book.author}</p> : null;
+  if (!book.authors?.length) return book.author ? <p className="truncate text-sm text-zinc-400">{t('by {author}', { author: book.author })}</p> : null;
   return (
     <p className="truncate text-sm text-zinc-400">
-      by{' '}
-      {book.authors.map((a, i) => (
-        <span key={a}>
-          {i > 0 && ', '}
-          <Link to={authorPath(a)} className="text-amber-400 hover:underline">{a}</Link>
-        </span>
-      ))}
+      {t('by {author}', {
+        author: (
+          <>
+            {book.authors.map((a, i) => (
+              <span key={a}>
+                {i > 0 && ', '}
+                <Link to={authorPath(a)} className="text-amber-400 underline">{a}</Link>
+              </span>
+            ))}
+          </>
+        ),
+      })}
     </p>
   );
 }
@@ -51,17 +60,17 @@ function Cover({ src, className = '' }) {
 export function FormatSwitch({ item, value, onChange, disabled }) {
   const free = new Set(item.formats.filter(canTick).map((f) => f.format));
   return (
-    <div role="radiogroup" aria-label={`Format of ${item.title}`}
+    <div role="radiogroup" aria-label={t('Format of {title}', { title: item.title })}
       className="grid grid-cols-3 gap-0.5 rounded-md bg-zinc-950 p-0.5 font-medium">
       {FORMAT_CHOICES.map(([v, text]) => {
         const ok = formatsFor(v).every((f) => free.has(f));
         const on = value === v;
         return (
-          <button key={v} type="button" role="radio" aria-checked={on} aria-label={`${text} of ${item.title}`}
+          <button key={v} type="button" role="radio" aria-checked={on} aria-label={t('{format} of {title}', { format: t(text), title: item.title })}
             disabled={!ok || disabled}
             className={`truncate rounded-sm px-0.5 py-1.5 text-xs tracking-tight sm:px-2 sm:text-sm sm:tracking-normal ${on ? 'bg-zinc-700 text-amber-400' : 'text-zinc-400 hover:text-zinc-200'} disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-zinc-400`}
             onClick={() => onChange(v)}>
-            {text}
+            {t(text)}
           </button>
         );
       })}
@@ -76,14 +85,14 @@ export function BookRequest({ item, busy, onRequest, after = null, short = false
   const [choice, setChoice] = useState(() => startChoice(item));
   const open = item.formats.some(canTick);
   const word = requestWord(item, choice);
-  const notify = word === 'Notify me';
+  const notify = word === t('Notify me');
   let main = null;
   if (open) {
     main = (
       <button className="btn h-10 flex-1" disabled={busy}
-        aria-label={notify ? `Notify me about ${item.title}` : `Request ${item.title}`}
+        aria-label={notify ? t('Notify me about {title}', { title: item.title }) : t('Request {title}', { title: item.title })}
         onClick={() => onRequest(item, { formats: formatsFor(choice) })}>
-        {short && !notify ? 'Request' : word}
+        {short && !notify ? t('Request') : word}
       </button>
     );
   } else if (STATE_LABEL[item.state]) {
@@ -96,7 +105,7 @@ export function BookRequest({ item, busy, onRequest, after = null, short = false
   return (
     <div className="space-y-2">
       {open && <FormatSwitch item={item} value={choice} onChange={setChoice} disabled={busy} />}
-      {open && item.formats.some((f) => f.joinable) && <p className="text-xs text-zinc-500">{JOIN_HINT}</p>}
+      {open && item.formats.some((f) => f.joinable) && <p className="text-xs text-zinc-500">{t(JOIN_HINT)}</p>}
       {(main || after || kindIcon) && (
         <div className="flex items-center gap-2">
           {kindIcon && <KindIcon kinds={bookKinds(item, choice)} />}
@@ -154,7 +163,7 @@ export function BookPreview({ item, busy, onClose, onRequest }) {
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 sm:items-center sm:p-4"
       onClick={() => close.current()}>
-      <div role="dialog" aria-modal="true" aria-label={`About ${book.title}`}
+      <div role="dialog" aria-modal="true" aria-label={t('About {title}', { title: book.title })}
         className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-xl border border-zinc-800 bg-zinc-900 p-5 sm:rounded-xl"
         onClick={(e) => e.stopPropagation()}>
         <div className="flex gap-4">
@@ -163,22 +172,22 @@ export function BookPreview({ item, busy, onClose, onRequest }) {
             <div className="flex items-start gap-2">
               <h2 className="min-w-0 flex-1 text-lg font-semibold text-zinc-100">{book.title}</h2>
               <button ref={closeButton} type="button" className="btn-quiet h-9 shrink-0" onClick={() => close.current()}>
-                Close
+                {t('Close')}
               </button>
             </div>
             <Authors book={book} />
-            <YearLine parts={[book.year, book.pages ? `${book.pages} pages` : null, book.publisher]} book={book} />
+            <YearLine parts={[book.year, book.pages ? tp(book.pages, '{n} page', '{n} pages') : null, book.publisher]} book={book} />
             {series && <p className="text-sm text-zinc-300">{series}</p>}
           </div>
         </div>
         <div className="mt-4">
           <BookRequest key={formatsKey(book)} item={book} busy={busy} onRequest={onRequest} kindIcon />
         </div>
-        <p className="mt-4 whitespace-pre-line text-sm leading-6 text-zinc-300">{book.overview || 'No description.'}</p>
-        {!page && <p className="mt-2 text-xs text-zinc-500">Loading the rest…</p>}
+        <p className="mt-4 whitespace-pre-line text-sm leading-6 text-zinc-300">{book.overview || t('No description.')}</p>
+        {!page && <div className="mt-2"><LoadingLines label={t('Loading the rest…')} count={2} /></div>}
         {path && (
-          <Link to={path} className="mt-4 inline-block text-sm text-amber-400 hover:underline">
-            Open the book's page
+          <Link to={path} className="mt-4 inline-block text-sm text-amber-400 underline">
+            {t("Open the book's page")}
           </Link>
         )}
       </div>
@@ -196,7 +205,7 @@ export function BookCard({ item, busy, onRequest, actions = null, below = null }
   return (
     <li className="card flex min-h-44 overflow-hidden p-0">
       {path ? (
-        <Link to={path} aria-label={`Open ${item.title}`} className="flex shrink-0">
+        <Link to={path} aria-label={t('Open {title}', { title: item.title })} className="flex shrink-0">
           <Cover src={item.poster} className="w-28 sm:w-32" />
         </Link>
       ) : (
@@ -207,14 +216,17 @@ export function BookCard({ item, busy, onRequest, actions = null, below = null }
           <h3 className="line-clamp-2 min-w-0 flex-1 font-medium">
             {path ? <Link to={path} className="hover:underline">{item.title}</Link> : item.title}
           </h3>
-          <button type="button" aria-label={`About ${item.title}`} title="About this book"
+          <button type="button" aria-label={t('About {title}', { title: item.title })} title={t('About this book')}
             className="-mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full border border-zinc-600 font-serif text-sm font-bold italic text-zinc-200 hover:border-amber-400 hover:text-amber-400"
             onClick={() => setInfo(true)}>
             i
           </button>
         </div>
+        {item.badge && <div><StatusBadge kind="book" badge={item.badge} /></div>}
         <Authors book={item} />
         <YearLine parts={[item.year, seriesLine(item)]} book={item} />
+        <BadgeProgress badge={item.badge} className="max-w-xs" />
+        <PlayLink play={item.play} title={item.title} className="mt-1" />
         <div className="mt-auto pt-2">
           <BookRequest key={formatsKey(item)} item={item} busy={busy} onRequest={onRequest} after={actions} short={!!actions} kindIcon />
         </div>

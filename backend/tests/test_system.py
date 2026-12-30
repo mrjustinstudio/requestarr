@@ -6,7 +6,7 @@ from .conftest import client_for, make_user, sign_in
 
 def test_health_is_open(client):
     r = client.get("/api/system/health")
-    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert r.status_code == 200 and r.json()["ok"] is True
     assert r.headers["X-Content-Type-Options"] == "nosniff"
     assert r.headers["X-Frame-Options"] == "DENY"
     assert r.headers["Cache-Control"] == "no-store"

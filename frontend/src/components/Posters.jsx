@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import ChevronLeft from 'lucide-react/icons/chevron-left';
+import ChevronRight from 'lucide-react/icons/chevron-right';
+import { t } from '../i18n.js';
 
 // Poster rows and grids that size their posters to the room they have
 // (see .posters in index.css): about 3 across on a phone up to about 12 at
@@ -17,12 +20,8 @@ export function PosterGrid({ small = false, className = '', children }) {
 }
 
 function Chevron({ left }) {
-  return (
-    <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2.5"
-      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d={left ? 'M15 18l-6-6 6-6' : 'M9 18l6-6-6-6'} />
-    </svg>
-  );
+  const Arrow = left ? ChevronLeft : ChevronRight;
+  return <Arrow size={24} strokeWidth={2.5} aria-hidden="true" />;
 }
 
 // A row that scrolls sideways. With a mouse, arrows show at its ends while
@@ -64,7 +63,7 @@ export function PosterRow({ label, small = false, children }) {
   };
 
   const arrow = (dir) => (
-    <button type="button" aria-label={`Scroll ${label} ${dir < 0 ? 'left' : 'right'}`} onClick={() => move(dir)}
+    <button type="button" aria-label={dir < 0 ? t('Scroll {label} left', { label }) : t('Scroll {label} right', { label })} onClick={() => move(dir)}
       className={`poster-arrow absolute z-10 hidden h-11 w-11 items-center justify-center rounded-full border border-zinc-700 bg-zinc-900/90 text-zinc-100 opacity-0 shadow-lg transition-opacity hover:border-amber-400 hover:text-amber-300 focus-visible:opacity-100 group-hover/row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:flex ${
         dir < 0 ? 'left-1' : 'right-1'
       }`}>

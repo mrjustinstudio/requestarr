@@ -10,8 +10,8 @@ import httpx
 
 RADARR_URL = "http://radarr.test:7878"
 SONARR_URL = "http://sonarr.test:8989"
-RADARR_KEY = "radarr-key-0123456789abcdef"
-SONARR_KEY = "sonarr-key-0123456789abcdef"
+RADARR_KEY = "rrrrrrrrrrrrrrrrrrrrrrrr"
+SONARR_KEY = "ssssssssssssssssssssssss"
 
 MOVIES = {
     603: {
@@ -56,6 +56,14 @@ SHOWS = {
         "genres": ["Action", "Anime", "Animation"],
         "seasons": [{"seasonNumber": 1}, {"seasonNumber": 2}],
     },
+    # Long enough for Watch as you go.
+    72368: {
+        "title": "Law & Order",
+        "year": 1990,
+        "tvdbId": 72368,
+        "titleSlug": "law-and-order",
+        "seasons": [{"seasonNumber": n} for n in range(7)],
+    },
     121361: {
         "title": "Game of Thrones",
         "year": 2011,
@@ -78,12 +86,23 @@ class FakeArr:
         self.queue: list[dict] = []
         self.down = False
         self.app_names = {"radarr.test": "Radarr", "sonarr.test": "Sonarr"}
+        # Root folders on top of the usual ones (an anime folder, say).
+        self.extra_folders: dict[str, list[str]] = {"radarr": [], "sonarr": []}
         # Replacing a bad copy: the interactive search's answer, each app's
         # history, and Sonarr's episodes and episode files by show id.
         self.releases: list[dict] = []
         self.history: dict[str, list[dict]] = {"radarr": [], "sonarr": []}
         self.episodes: dict[int, list[dict]] = {}
         self.episode_files: dict[int, list[dict]] = {}
+        # Episodes a show gets when it's added ({tvdb id: {season: count}}),
+        # none watched and none with a file.
+        self.episodes_on_add: dict[int, dict[int, int]] = {}
+        # Settings, Media Management, Recycling Bin ("" = not set).
+        self.recycle_bin = {"radarr": "/recycle", "sonarr": "/recycle"}
+        # An older Sonarr without DELETE /episodefile/bulk.
+        self.no_bulk_delete = False
+        # Tags each app has: [{"id", "label"}].
+        self.tags: dict[str, list[dict]] = {"radarr": [], "sonarr": []}
 
     # --- library helpers for tests ---
 
@@ -114,7 +133,9 @@ class FakeArr:
         movie.update(hasFile=True, movieFile=f)
         return f
 
-    def give_episodes(self, show: dict, season: int, count: int, *, files=True, added="2026-01-01T00:00:00Z"):
+    def give_episodes(
+        self, show: dict, season: int, count: int, *, files=True, added="2026-01-01T00:00:00Z", monitored=None
+    ):
         """Episodes 1..count of a season, each with its own file. Returns the new ones."""
         eps, filed = self.episodes.setdefault(show["id"], []), self.episode_files.setdefault(show["id"], [])
         new = []
@@ -129,6 +150,7 @@ class FakeArr:
                 "airDateUtc": "2020-01-01T00:00:00Z",
                 "hasFile": files,
                 "episodeFileId": ep_id if files else 0,
+                "monitored": files if monitored is None else monitored,
             }
             eps.append(ep)
             new.append(ep)
@@ -137,6 +159,8 @@ class FakeArr:
                     {
                         "id": ep_id,
                         "seriesId": show["id"],
+                        "seasonNumber": season,
+                        "size": 1_000_000,
                         "relativePath": f"S{season:02d}E{n:02d}.mkv",
                         "dateAdded": added,
                     }
@@ -184,7 +208,7 @@ class FakeArr:
         if path == "/system/status":
             return httpx.Response(200, json={"appName": self.app_names[host], "version": "5.0.0"})
         if path == "/rootfolder":
-            folders = ["/movies"] if app == "radarr" else ["/tv", "/anime"]
+            folders = (["/movies"] if app == "radarr" else ["/tv", "/anime"]) + self.extra_folders[app]
             return httpx.Response(200, json=[{"path": f, "freeSpace": 10} for f in folders])
         if path == "/qualityprofile":
             return httpx.Response(200, json=[{"id": 4, "name": "HD-1080p"}, {"id": 7, "name": "Space saver"}])
@@ -193,10 +217,11 @@ class FakeArr:
             return httpx.Response(201, json={"id": len(self.commands)})
         if path == "/queue/details":
             field = "movieId" if app == "radarr" else "seriesId"
+            mine = [i for i in self.queue if i["app"] == app]
+            if field not in q:  # the whole queue
+                return httpx.Response(200, json=mine)
             want = int(q[field])
-            return httpx.Response(
-                200, json=[i for i in self.queue if i["app"] == app and i.get(field) == want]
-            )
+            return httpx.Response(200, json=[i for i in mine if i.get(field) == want])
         if path == "/release" and request.method == "GET":
             return httpx.Response(200, json=deepcopy(self.releases))
         if path == "/release" and request.method == "POST":
@@ -205,6 +230,19 @@ class FakeArr:
             return httpx.Response(200, json=body)
         if path.startswith("/history/failed/") and request.method == "POST":
             return httpx.Response(200, json={})
+        if path == "/tag" and request.method == "GET":
+            return httpx.Response(200, json=deepcopy(self.tags[app]))
+        if path == "/tag" and request.method == "POST":
+            label = (body or {}).get("label", "")
+            if not label or label != label.lower() or not all(c.isalnum() or c == "-" for c in label):
+                return httpx.Response(400, json=[{"errorMessage": "Allowed characters a-z, 0-9 and -"}])
+            tag = {"id": len(self.tags[app]) + 1, "label": label}
+            self.tags[app].append(tag)
+            return httpx.Response(201, json=tag)
+        if path == "/config/mediamanagement" and request.method == "GET":
+            return httpx.Response(
+                200, json={"id": 1, "recycleBin": self.recycle_bin[app], "recycleBinCleanupDays": 7}
+            )
         if app == "radarr":
             return self._radarr(request.method, path, q, body)
         return self._sonarr(request.method, path, q, body)
@@ -214,6 +252,9 @@ class FakeArr:
         if path == "/history/movie":
             want = int(q["movieId"])
             return httpx.Response(200, json=[h for h in self.history["radarr"] if h.get("movieId") == want])
+        if path == "/moviefile" and method == "GET":
+            m = self.radarr_library.get(int(q["movieId"])) or {}
+            return httpx.Response(200, json=[m["movieFile"]] if m.get("movieFile") else [])
         if path.startswith("/moviefile/") and method == "DELETE":
             file_id = int(path.split("/")[2])
             for m in self.radarr_library.values():
@@ -224,9 +265,17 @@ class FakeArr:
             return httpx.Response(404, json={"message": "NotFound"})
         if path == "/movie/lookup":
             term = q.get("term", "").lower()
+            # Like Radarr: a movie it has comes back with its library id,
+            # but without its file (only /movie/{id} says that).
             return httpx.Response(
                 200,
-                json=[by_tmdb.get(t, deepcopy(m)) for t, m in MOVIES.items() if term in m["title"].lower()],
+                json=[
+                    {k: v for k, v in by_tmdb[t].items() if k not in ("hasFile", "movieFile")}
+                    if t in by_tmdb
+                    else deepcopy(m)
+                    for t, m in MOVIES.items()
+                    if term in m["title"].lower()
+                ],
             )
         if path == "/movie/lookup/tmdb":
             t = int(q["tmdbId"])
@@ -267,8 +316,25 @@ class FakeArr:
             if "seasonNumber" in q:
                 eps = [e for e in eps if e["seasonNumber"] == int(q["seasonNumber"])]
             return httpx.Response(200, json=deepcopy(eps))
+        if path == "/episode/monitor" and method == "PUT":
+            wanted = set(body.get("episodeIds") or [])
+            for eps in self.episodes.values():
+                for e in eps:
+                    if e["id"] in wanted:
+                        e["monitored"] = bool(body.get("monitored"))
+            return httpx.Response(202, json=[])
         if path == "/episodefile" and method == "GET":
             return httpx.Response(200, json=deepcopy(self.episode_files.get(int(q["seriesId"]), [])))
+        if path == "/episodefile/bulk" and method == "DELETE":
+            if self.no_bulk_delete:
+                return httpx.Response(405, json={"message": "Method not allowed"})
+            gone = set(body.get("episodeFileIds") or [])
+            for sid, files in self.episode_files.items():
+                self.episode_files[sid] = [f for f in files if f["id"] not in gone]
+                for e in self.episodes.get(sid, []):
+                    if e["episodeFileId"] in gone:
+                        e.update(hasFile=False, episodeFileId=0)
+            return httpx.Response(200, json={})
         if path.startswith("/episodefile/") and method == "DELETE":
             file_id = int(path.split("/")[2])
             for sid, files in self.episode_files.items():
@@ -314,6 +380,8 @@ class FakeArr:
         if path == "/series" and method == "POST":
             s = deepcopy(body) | {"id": len(self.sonarr_library) + 1}
             self.sonarr_library[s["id"]] = s
+            for season, count in self.episodes_on_add.get(s["tvdbId"], {}).items():
+                self.give_episodes(s, season, count, files=False)
             return httpx.Response(201, json=s)
         if path.startswith("/series/") and method == "PUT":
             self.sonarr_library[body["id"]] = body

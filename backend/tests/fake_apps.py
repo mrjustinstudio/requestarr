@@ -10,8 +10,8 @@ import httpx
 
 BINDARR_URL = "http://bindarr.test:8787"
 ARCADARR_URL = "http://arcadarr.test:8789"
-BINDARR_KEY = "bindarr-key-0123456789abcdef"
-ARCADARR_KEY = "arcadarr-key-0123456789abcdef"
+BINDARR_KEY = "bbbbbbbbbbbbbbbbbbbbbbbb"
+ARCADARR_KEY = "aaaaaaaaaaaaaaaaaaaaaaaa"
 
 BOOKS = {
     "gb-1": {
@@ -207,6 +207,10 @@ class FakeApps:
         # answers as an older Bindarr does, without them.
         self.searches: dict[int, list[dict]] = {}
         self.games_read_only = False  # Arcadarr's library mounted read-only
+        # Download queues: Bindarr's /queue/active ({book_id, progress,
+        # eta_seconds, status}) and Arcadarr's /queue items ({game_id, ...}).
+        self.book_queue: list[dict] = []
+        self.game_queue: list[dict] = []
 
     # --- library helpers for tests ---
 
@@ -312,6 +316,8 @@ class FakeApps:
             return httpx.Response(200, json={"app": "bindarr", "version": "0.6.0"})
         if path == "/wanted":
             return httpx.Response(200, json=[])
+        if path == "/queue/active":
+            return httpx.Response(200, json=deepcopy(self.book_queue))
         if path == "/search":
             term = q.get("q", "").lower()
             hits = [deepcopy(b) for b in BOOKS.values() if term in b["title"].lower()]
@@ -470,6 +476,8 @@ class FakeApps:
             return httpx.Response(200, json={"status": "ok", "version": "0.0.1", "checks": {}})
         if path == "/platforms":
             return httpx.Response(200, json=[p | {"game_count": 0} for p in PLATFORMS])
+        if path == "/queue":
+            return httpx.Response(200, json={"client": "qbittorrent", "items": deepcopy(self.game_queue)})
         if path == "/search":
             term = q.get("q", "").lower()
             plat = q.get("platform")

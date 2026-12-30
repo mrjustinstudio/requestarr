@@ -1,64 +1,160 @@
-# Release: on a version tag (v0.9.0, v1.0.0-rc.1, ...), check the tag matches
-# the version, run every test (test.yml), and only then build the Docker
-# image for x86 (amd64) and ARM (arm64), publish it as
-# ghcr.io/<owner>/requestarr:<version> (plus :latest for a final version),
-# and make a GitHub release with that version's CHANGELOG notes.
-#
-# It needs no secrets beyond the built-in GITHUB_TOKEN. After the first
-# release, check the package is public (the package's settings on GitHub).
 name: release
+
+# A version tag (v1.0.0) checks the tag matches the version in the code, runs
+# every test (test.yml), and only then builds the Docker image for amd64 and
+# arm64, publishes it as ghcr.io/<owner>/requestarr:1.0.0 (image tags have no
+# "v"), and makes the GitHub release with that version's notes from
+# CHANGELOG.md.
+#
+# Which other image tags move (.github/scripts/image_tags.py), worked out from
+# the GitHub releases there are at the moment they move:
+#   - a pre-release (v1.0.0-beta.1, anything with a hyphen) gets :beta, and
+#     its GitHub release is marked pre-release; :latest, :X.Y and :X stay;
+#   - a full release gets :X.Y, :X, :latest and :beta, and is marked Latest;
+#   - a tag only moves forward: an older fix (0.9.1 after 1.0.0) gets :0.9
+#     but leaves :0, :latest and :beta on the newer release. Running a release
+#     again later never takes a tag back from a newer one, and a tag whose
+#     release failed (no GitHub release) doesn't count.
+# Every moving tag points at the same image as the version tag, by its digest:
+# signed, unless it's a pre-release whose signing failed (its notes say so).
+#
+# Nothing is published unless the tag matches the version in the code, the
+# tagged commit is on main, that version has no image yet, and every test
+# passes on it. It runs only in the public repository and needs nothing but
+# its own GITHUB_TOKEN. After the first release, check the package is public
+# (the package's settings on GitHub).
+#
+# Push one version tag at a time and let its release finish first: GitHub
+# keeps one release running and one waiting, and a third tag pushed meanwhile
+# drops the one that was waiting.
+#
+# Each image carries:
+#   - a build record (SLSA provenance: which commit and workflow built it),
+#     made by BuildKit and attached to the image;
+#   - a parts list (SBOM, SPDX): every package inside the image, found by
+#     Docker's own scanner (docker/buildkit-syft-scanner, pinned by digest),
+#     attached to the image;
+#   - a signature: a build record signed through Sigstore by GitHub
+#     (actions/attest-build-provenance, pinned by commit), kept by GitHub and
+#     pushed beside the image. Anyone can check it with
+#     `gh attestation verify oci://<image>:<tag> --owner <owner>`.
+# The release gets the build record and the parts list as files. If either
+# can't be read, the log says so and the release goes on without that file.
+# A missing signature stops a full release: its version tag is pushed but
+# unsigned, nothing else moves and there's no GitHub release. On a
+# pre-release it's a warning and the release goes on.
+#
+# The images the builders run (QEMU for arm64, BuildKit) are pinned by digest
+# too, like the scanner; Dependabot can't move them, so update them by hand.
 
 on:
   push:
     tags:
       - "v*"
 
+# One release at a time: each one moves its tags after the one before it has
+# finished, so two tags pushed close together can't leave :latest on the
+# older one.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
+
+# bash with pipefail, so a failing command in a pipe fails its step.
+defaults:
+  run:
+    shell: bash
 
 jobs:
+  # ---------- The tag matches the version in the code ----------
   check:
     name: Tag matches the version
+    # Only the public repository releases; a tag anywhere else does nothing.
+    if: github.repository == 'mrjustinstudio/requestarr'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # To see whether this version has an image already.
+      packages: read
     outputs:
-      version: ${{ steps.v.outputs.version }}
-      image: ${{ steps.v.outputs.image }}
-      final: ${{ steps.v.outputs.final }}
+      image: ${{ steps.name.outputs.image }}
+      version: ${{ steps.name.outputs.version }}
+      final: ${{ steps.name.outputs.final }}
     steps:
-      - uses: actions/checkout@v7
-      - id: v
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: The tagged commit is on main
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "${GITHUB_SHA}" FETCH_HEAD
+      - name: Tag and version agree
         run: |
           version=$(python3 -c "import tomllib; print(tomllib.load(open('backend/pyproject.toml', 'rb'))['project']['version'])")
           web=$(python3 -c "import json; print(json.load(open('frontend/package.json'))['version'])")
-          tag="${GITHUB_REF_NAME#v}"
-          if [ "$tag" != "$version" ]; then
-            echo "::error::The tag says $tag but backend/pyproject.toml says $version. Change one so they match."
+          echo "Tag ${GITHUB_REF_NAME}, server ${version}, website ${web}"
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "::error::The tag says ${GITHUB_REF_NAME} but backend/pyproject.toml says ${version}. Change one so they match."
             exit 1
           fi
-          if [ "$web" != "$version" ]; then
-            echo "::error::backend/pyproject.toml says $version but frontend/package.json says $web. Make them match."
+          if [ "${web}" != "${version}" ]; then
+            echo "::error::backend/pyproject.toml says ${version} but frontend/package.json says ${web}. Make them match."
             exit 1
           fi
-          owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "image=ghcr.io/$owner/requestarr" >> "$GITHUB_OUTPUT"
-          # 1.2.3 is final; 1.2.3-rc.1 (anything with a dash) isn't, so it doesn't move :latest.
-          case "$version" in *-*) echo "final=false" >> "$GITHUB_OUTPUT" ;; *) echo "final=true" >> "$GITHUB_OUTPUT" ;; esac
+      - name: Image name, version, and whether it's a full release
+        id: name
+        # Image names must be lower case; owners can have capitals.
+        # 1.2.3 is a full release; 1.2.3-rc.1 (anything with a hyphen) is a
+        # pre-release, so it doesn't move :latest.
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if ! python3 .github/scripts/image_tags.py "$version" > /dev/null; then
+            echo "::error::${GITHUB_REF_NAME} isn't a version the release can read: use v1.2.3 or v1.2.3-beta.1."
+            exit 1
+          fi
+          case "$version" in *-*) final=false ;; *) final=true ;; esac
+          echo "Version ${version}, full release: ${final}"
+          {
+            echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/requestarr"
+            echo "version=${version}"
+            echo "final=${final}"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: This version has no image yet
+        # A version's image never changes: running every job again would build
+        # a new one under the same tag. Running only the failed jobs again
+        # skips this check and keeps the images already built.
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          VERSION: ${{ steps.name.outputs.version }}
+        run: |
+          if docker buildx imagetools inspect "${IMAGE}:${VERSION}" > /dev/null 2>&1; then
+            echo "::error::${IMAGE}:${VERSION} is published already, and a version's image never changes, so make a new version."
+            exit 1
+          fi
 
+  # ---------- The same checks as every push, on the tagged commit ----------
   test:
     name: Tests
     needs: check
+    # Its newest-runner job skips itself on a tag: a release builds on the
+    # pinned runner, which every other test job uses too.
     uses: ./.github/workflows/test.yml
 
+  # ---------- Docker (per-arch) ----------
   docker:
     name: Image (${{ matrix.arch }})
     needs: [check, test]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
     strategy:
       matrix:
         include:
@@ -67,76 +163,247 @@ jobs:
           - platform: linux/arm64
             arch: arm64
     steps:
-      - uses: actions/checkout@v7
-      - uses: docker/setup-qemu-action@v4
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       # Each architecture is pushed under its own tag, then joined below, so
       # nothing goes through the account's artifact storage.
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: ${{ matrix.platform }}
           push: true
+          # The build record, attached to the image.
+          provenance: mode=max
+          # The parts list, attached to the image. The scanner is pinned to one
+          # exact image (1.13.0) so a changed scanner can't slip in unnoticed;
+          # Dependabot can't move it, so update it by hand now and then.
+          sbom: generator=docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
           tags: ${{ needs.check.outputs.image }}:${{ needs.check.outputs.version }}-${{ matrix.arch }}
           labels: |
+            org.opencontainers.image.title=Requestarr
+            org.opencontainers.image.description=Requests for movies, TV, books, games, comics and music, hosted at home
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.url=https://requestarr.app
+            org.opencontainers.image.documentation=https://wiki.mrjustin.studio/requestarr
             org.opencontainers.image.version=${{ needs.check.outputs.version }}
             org.opencontainers.image.licenses=GPL-3.0-or-later
 
+  # ---------- One image for both, signed ----------
   manifest:
-    name: One image for both
+    name: One image for both, signed
     needs: [check, docker]
     runs-on: ubuntu-24.04
+    permissions:
+      # contents: read also lists the GitHub releases, for which tags move.
+      contents: read
+      packages: write
+      # The signature: a GitHub sign-in token for Sigstore, and the right to
+      # keep the signed record.
+      id-token: write
+      attestations: write
+    outputs:
+      signed: ${{ steps.signed.outputs.signed }}
+      tags: ${{ steps.move.outputs.tags }}
     steps:
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      # For .github/scripts/image_tags.py.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Join amd64 and arm64
+        id: manifest
         env:
           IMAGE: ${{ needs.check.outputs.image }}
           VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          # The version tag only; the others move after the signature, below.
+          docker buildx imagetools create --tag "${IMAGE}:${VERSION}" \
+            "${IMAGE}:${VERSION}-amd64" \
+            "${IMAGE}:${VERSION}-arm64"
+          digest=$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{ json .Manifest }}' | jq -r .digest)
+          case "$digest" in sha256:*) ;; *) echo "::error::Couldn't read the image's digest."; exit 1 ;; esac
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+      - name: Show it
+        env:
+          IMAGE: ${{ needs.check.outputs.image }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: docker buildx imagetools inspect "${IMAGE}:${VERSION}"
+      - name: Sign the image
+        id: sign
+        # A pre-release goes on without it (a warning below); a full release stops.
+        continue-on-error: ${{ needs.check.outputs.final != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.check.outputs.image }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Whether it's signed
+        id: signed
+        if: always() && steps.manifest.outcome == 'success'
+        env:
+          OUTCOME: ${{ steps.sign.outcome }}
           FINAL: ${{ needs.check.outputs.final }}
         run: |
-          tags="--tag $IMAGE:$VERSION"
-          if [ "$FINAL" = "true" ]; then tags="$tags --tag $IMAGE:latest"; fi
-          docker buildx imagetools create $tags "$IMAGE:$VERSION-amd64" "$IMAGE:$VERSION-arm64"
-          docker buildx imagetools inspect "$IMAGE:$VERSION"
+          if [ "$OUTCOME" = "success" ]; then
+            echo "Signed."
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          elif [ "$FINAL" = "true" ]; then
+            echo "::error::The image couldn't be signed, so this full release stops here: no GitHub release, and :latest, :beta and the other tags aren't moved. Its version tag is pushed, unsigned. If the fault has passed, run only the failed jobs again; if the workflow needs a fix, make a new version, since a run again uses the tagged commit's workflow."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::The image couldn't be signed. This pre-release goes on without a signature."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Move the other tags
+        id: move
+        # Worked out now, from the GitHub releases there are (drafts left out)
+        # and this one, so a run done again later can't take a tag back from
+        # a newer release. Each tag points at this image by its digest, and is
+        # checked after.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ needs.check.outputs.image }}
+          VERSION: ${{ needs.check.outputs.version }}
+          DIGEST: ${{ steps.manifest.outputs.digest }}
+        run: |
+          released=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --exclude-drafts --json tagName --jq '.[].tagName')
+          tags=$(python3 .github/scripts/image_tags.py "$VERSION" $released | tr '\n' ' ')
+          if [ -z "${tags// /}" ]; then
+            echo "::error::Couldn't work out which tags to move."
+            exit 1
+          fi
+          echo "Image tags: ${tags}"
+          echo "tags=${tags}" >> "$GITHUB_OUTPUT"
+          for tag in $tags; do
+            [ "$tag" = "$VERSION" ] && continue
+            docker buildx imagetools create --tag "${IMAGE}:${tag}" "${IMAGE}@${DIGEST}"
+            now=$(docker buildx imagetools inspect "${IMAGE}:${tag}" --format '{{ json .Manifest }}' | jq -r .digest)
+            if [ "$now" != "$DIGEST" ]; then
+              echo "::error:::${tag} is ${now}, not ${DIGEST}."
+              exit 1
+            fi
+            echo ":${tag} -> ${DIGEST}"
+          done
 
+  # ---------- The GitHub release ----------
   github-release:
     name: GitHub release
     needs: [check, manifest]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: read
+    env:
+      IMAGE: ${{ needs.check.outputs.image }}
+      VERSION: ${{ needs.check.outputs.version }}
+      FINAL: ${{ needs.check.outputs.final }}
+      SIGNED: ${{ needs.manifest.outputs.signed }}
+      TAGS: ${{ needs.manifest.outputs.tags }}
     steps:
-      - uses: actions/checkout@v7
-      - name: Notes from CHANGELOG.md
-        env:
-          VERSION: ${{ needs.check.outputs.version }}
-          IMAGE: ${{ needs.check.outputs.image }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: The build record as a file
+        # Never stops the release: a record that can't be read, or that lacks
+        # either kind of computer (amd64, arm64), is left off with a warning,
+        # and the image keeps its own copy.
+        run: |
+          f="requestarr-${VERSION}-provenance.json"
+          docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{ json .Provenance }}' > "$f" || true
+          if [ "$(jq 'length' "$f" 2>/dev/null || echo 0)" -ge 2 ]; then
+            echo "$f: $(wc -c < "$f") bytes"
+          else
+            echo "::warning::The build record couldn't be read; it won't be attached."
+            rm -f "$f"
+          fi
+      - name: The parts list as files
+        # One real SPDX document per kind of computer, which scanners can read.
+        # Never stops the release, the same way as the build record.
+        run: |
+          all=sbom-all.json
+          docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{ json .SBOM }}' > "$all" || true
+          for arch in amd64 arm64; do
+            f="requestarr-${VERSION}-${arch}.spdx.json"
+            if jq -e --arg p "linux/${arch}" '.[$p].SPDX | select(.spdxVersion != null)' "$all" > "$f" 2>/dev/null; then
+              echo "$f: $(wc -c < "$f") bytes"
+            else
+              echo "::warning::The ${arch} parts list couldn't be read; it won't be attached."
+              rm -f "$f"
+            fi
+          done
+          rm -f "$all"
+      - name: This version's notes from CHANGELOG.md
         run: |
           # The lines under "## [<version>]" up to the next "## [".
           awk -v v="$VERSION" '
             index($0, "## [" v "]") == 1 { on = 1; next }
             on && index($0, "## [") == 1 { exit }
+            on && /^\[[^]]+\]: / { exit }
             on { print }
           ' CHANGELOG.md > notes.md
-          if [ ! -s notes.md ]; then
-            echo "::warning::CHANGELOG.md has no section for $VERSION."
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::warning::CHANGELOG.md has no section for ${VERSION}."
             echo "See CHANGELOG.md." > notes.md
           fi
-          printf '\n## Docker image\n\n```sh\ndocker pull %s:%s\n```\n' "$IMAGE" "$VERSION" >> notes.md
+          printf '\n**Docker image:** `%s:%s` (amd64 and arm64)\n' "$IMAGE" "$VERSION" >> notes.md
+          printf '\n**Image tags:** %s\n' "$(for t in $TAGS; do printf '`%s` ' "$t"; done)" >> notes.md
+          if [ -f "requestarr-${VERSION}-provenance.json" ]; then
+            printf '\n**Build record:** `requestarr-%s-provenance.json` below, also attached to the image.\n' "$VERSION" >> notes.md
+          fi
+          if ls requestarr-"${VERSION}"-*.spdx.json >/dev/null 2>&1; then
+            printf '\n**Parts list (SBOM, SPDX):** `requestarr-%s-amd64.spdx.json` and `-arm64.spdx.json` below, also attached to the image.\n' "$VERSION" >> notes.md
+          fi
+          if [ "$SIGNED" = "true" ]; then
+            printf '\n**Signed:** check it with `gh attestation verify oci://%s:%s --owner %s`\n' "$IMAGE" "$VERSION" "$GITHUB_REPOSITORY_OWNER" >> notes.md
+          else
+            # Only a pre-release gets here unsigned: a full release stops first.
+            printf '\n**Not signed:** this pre-release image could not be signed, so there is no signature to check.\n' >> notes.md
+          fi
+          cat notes.md
       - name: Make the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          FINAL: ${{ needs.check.outputs.final }}
         run: |
-          pre=""
-          if [ "$FINAL" != "true" ]; then pre="--prerelease"; fi
-          gh release create "$GITHUB_REF_NAME" --title "Requestarr ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag $pre
+          # The newest full release is marked Latest, as :latest is; an older
+          # fix is a full release but not Latest; a pre-release never is.
+          if [ "$FINAL" != "true" ]; then
+            flags=(--prerelease --latest=false)
+          elif [[ " $TAGS " == *" latest "* ]]; then
+            flags=(--latest --prerelease=false)
+          else
+            flags=(--latest=false --prerelease=false)
+          fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # Made by hand already: keep its title and notes, fix only the marks.
+            echo "::notice::The release for ${GITHUB_REF_NAME} already exists; only its marks are set."
+            gh release edit "$GITHUB_REF_NAME" "${flags[@]}"
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag \
+              --title "Requestarr ${VERSION}" --notes-file notes.md "${flags[@]}"
+          fi
+          # --clobber: a rerun replaces the file instead of failing.
+          for f in "requestarr-${VERSION}-provenance.json" "requestarr-${VERSION}-amd64.spdx.json" "requestarr-${VERSION}-arm64.spdx.json"; do
+            if [ -f "$f" ]; then gh release upload "$GITHUB_REF_NAME" --clobber "$f"; fi
+          done

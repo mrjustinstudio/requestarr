@@ -1,18 +1,25 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
+import EditRequest from '../components/EditRequest.jsx';
 import { MatchBook } from '../components/MatchBook.jsx';
 import { needsMatch } from '../unlisted.js';
 import {
   Dot, ROW_BUTTONS, ROW_GRID, ROW_LINE, ROW_META, ROW_PICTURE, ROW_STATUS, ROW_WHO, RequestRow,
 } from './Requests.jsx';
+import { formatWords } from '../myRequests.js';
+import { N, labels, t, tp } from '../i18n.js';
+import When from '../components/When.jsx';
 
 // ``onMatch`` opens the search for a book that isn't listed, which can't just
 // be approved; declining one needs a reason. A request removed from Radarr
 // or Sonarr is sent again or closed (declined, telling them why).
-const YES = { failed: 'Try again', removed: 'Send again' };
+const YES = labels({ failed: N('Try again'), removed: N('Send again') });
 
-function Actions({ r, onDone, onError, disabled, onMatch }) {
-  const no = r.status === 'removed' ? 'Close' : 'Decline';
+function Actions({ r, onDone, onError, disabled, onMatch, onEdit }) {
+  const no = r.status === 'removed' ? t('Close') : t('Decline');
+  const why = r.status === 'removed'
+    ? t('Why close {title}', { title: r.title })
+    : t('Why decline {title}', { title: r.title });
   const [declining, setDeclining] = useState(false);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -33,17 +40,22 @@ function Actions({ r, onDone, onError, disabled, onMatch }) {
     <div className="flex flex-col items-end gap-2 @3xl:w-full">
       <div className="flex gap-2">
         {onMatch ? (
-          <button className="btn h-10 w-36" disabled={busy || disabled} aria-label={`Find ${r.title}`} onClick={onMatch}>Find the book</button>
+          <button className="btn h-10 w-36" disabled={busy || disabled} aria-label={t('Find {title}', { title: r.title })} onClick={onMatch}>{t('Find the book')}</button>
         ) : (
           <button className="btn h-10 w-36" disabled={busy || disabled} onClick={() => act('approve')}>
-            {YES[r.status] || 'Approve'}
+            {YES[r.status] || t('Approve')}
           </button>
         )}
         <button className="btn-quiet h-10 w-36" disabled={busy || disabled} onClick={() => setDeclining((v) => !v)}>{no}</button>
       </div>
+      {onEdit && (
+        <button className="btn-quiet h-10 w-36" disabled={busy || disabled} aria-label={t('Change {title}', { title: r.title })} onClick={onEdit}>
+          {t('Change')}
+        </button>
+      )}
       {declining && (
         <div className="flex gap-2 @3xl:w-full">
-          <input className="field w-56 min-w-0 @3xl:w-auto @3xl:flex-1" placeholder="Why (they'll see this)" aria-label={`Why ${no.toLowerCase()} ${r.title}`}
+          <input className="field w-56 min-w-0 @3xl:w-auto @3xl:flex-1" placeholder={t("Why (they'll see this)")} aria-label={why}
             value={reason} onChange={(e) => setReason(e.target.value)} />
           <button className="btn-quiet h-10 w-36" disabled={busy || disabled || (onMatch && !reason.trim())} onClick={() => act('decline', { reason })}>{no}</button>
         </div>
@@ -55,24 +67,32 @@ function Actions({ r, onDone, onError, disabled, onMatch }) {
 // One request waiting for a yes or no, or for its book to be found.
 function WaitingRow({ r, onDone, onError, disabled }) {
   const [matching, setMatching] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const extra = (needsMatch(r) && matching && <MatchBook r={r} onDone={onDone} onCancel={() => setMatching(false)} />)
+    || (editing && <EditRequest r={r} onCancel={() => setEditing(false)} onDone={() => { setEditing(false); onDone(); }} />);
   return (
-    <RequestRow r={r} showUser
-      extra={needsMatch(r) && matching && <MatchBook r={r} onDone={onDone} onCancel={() => setMatching(false)} />}>
-      <Actions r={r} onDone={onDone} onError={onError} disabled={disabled} onMatch={needsMatch(r) ? () => setMatching((m) => !m) : undefined} />
+    <RequestRow r={r} showUser extra={extra}>
+      <Actions r={r} onDone={onDone} onError={onError} disabled={disabled}
+        onMatch={needsMatch(r) ? () => setMatching((m) => !m) : undefined}
+        onEdit={r.editable ? () => setEditing((v) => !v) : undefined} />
     </RequestRow>
   );
 }
 
-// Books asked for together (all of an author's, or a series): one row with
-// "Approve these" and "Decline these", and the books one by one when opened.
+// Books asked for together (all of an author's, or a series), or an
+// artist's albums: one row with "Approve these" and "Decline these", and
+// the books or albums one by one when opened.
 function BatchRow({ reqs, onDone, onError, disabled }) {
   const [open, setOpen] = useState(false);
   const [declining, setDeclining] = useState(false);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const first = reqs[0];
-  const label = first.batch_label || `${reqs.length} books`;
+  const music = first.kind === 'music';
+  const count = music ? tp(reqs.length, '{n} album', '{n} albums') : tp(reqs.length, '{n} book', '{n} books');
+  const label = first.batch_label || count;
   const formats = [...new Set(reqs.flatMap((r) => r.formats || []))];
+  const shape = music ? 'aspect-square' : 'aspect-[2/3]';
 
   const act = async (path, body) => {
     setBusy(true);
@@ -91,41 +111,41 @@ function BatchRow({ reqs, onDone, onError, disabled }) {
       <div className={ROW_GRID}>
         <div className={ROW_PICTURE}>
           {first.poster ? (
-            <img src={first.poster} alt="" loading="lazy" className="aspect-[2/3] w-10 shrink-0 rounded-sm object-cover" />
+            <img src={first.poster} alt="" loading="lazy" className={`${shape} w-10 shrink-0 rounded-sm object-cover`} />
           ) : (
-            <div className="aspect-[2/3] w-10 shrink-0 rounded-sm bg-zinc-800" aria-hidden="true" />
+            <div className={`${shape} w-10 shrink-0 rounded-sm bg-zinc-800`} aria-hidden="true" />
           )}
         </div>
         <div className="min-w-0">
           <div className="font-medium">{label}</div>
           <button type="button" className="inline-flex min-h-10 items-center text-sm text-amber-300 hover:underline" aria-expanded={open}
             onClick={() => setOpen((o) => !o)}>
-            {open ? 'Hide the books' : 'Show the books'}
+            {music ? (open ? t('Hide the albums') : t('Show the albums')) : open ? t('Hide the books') : t('Show the books')}
           </button>
         </div>
         <div className={ROW_META}>
           <span className={ROW_WHO}>
             {first.user && <span className="@3xl:block">{first.user}</span>}
             {first.user && <Dot />}
-            {new Date(first.created_at).toLocaleDateString()}
+            <When at={first.created_at} />
           </span>
           <Dot />
-          <span className={ROW_STATUS}>{reqs.length} books · {formats.join(' and ')}</span>
+          <span className={ROW_STATUS}>{music ? count : `${count} · ${formatWords(formats)}`}</span>
         </div>
         <div className={ROW_BUTTONS}>
           <div className="flex flex-col items-end gap-2 @3xl:w-full">
           <div className="flex gap-2">
-            <button className="btn h-10 w-36" disabled={busy || disabled} aria-label={`Approve all ${reqs.length}: ${label}`}
+            <button className="btn h-10 w-36" disabled={busy || disabled} aria-label={t('Approve all {n}: {label}', { n: reqs.length, label })}
               onClick={() => act('approve')}>
-              Approve these
+              {t('Approve these')}
             </button>
-            <button className="btn-quiet h-10 w-36" disabled={busy || disabled} onClick={() => setDeclining((v) => !v)}>Decline these</button>
+            <button className="btn-quiet h-10 w-36" disabled={busy || disabled} onClick={() => setDeclining((v) => !v)}>{t('Decline these')}</button>
           </div>
           {declining && (
             <div className="flex gap-2 @3xl:w-full">
-              <input className="field w-56 min-w-0 @3xl:w-auto @3xl:flex-1" placeholder="Why (they'll see this)" aria-label={`Why decline ${label}`}
+              <input className="field w-56 min-w-0 @3xl:w-auto @3xl:flex-1" placeholder={t("Why (they'll see this)")} aria-label={t('Why decline {title}', { title: label })}
                 value={reason} onChange={(e) => setReason(e.target.value)} />
-              <button className="btn-quiet h-10 w-36" disabled={busy || disabled} onClick={() => act('decline', { reason })}>Decline</button>
+              <button className="btn-quiet h-10 w-36" disabled={busy || disabled} onClick={() => act('decline', { reason })}>{t('Decline')}</button>
             </div>
           )}
           </div>
@@ -207,40 +227,36 @@ function ApproveAll({ waiting, running, setRunning, onDone }) {
           disabled={count === 0}
           onClick={() => setConfirming(true)}
         >
-          {count ? `Approve all (${count})` : 'Approve all'}
+          {count ? t('Approve all ({n})', { n: count }) : t('Approve all')}
         </button>
       )}
       {confirming && count > 0 && (
         <div className="w-full rounded-lg border border-zinc-700 p-3 text-sm">
           <p className="mb-2">
-            {count === 1 ? 'Approve and send the 1 waiting request?' : `Approve and send all ${count}?`}
+            {tp(count, 'Approve and send the {n} waiting request?', 'Approve and send all {n}?')}
             {retries > 0 &&
-              (count === 1
-                ? " It couldn't be sent before, so it's tried again."
-                : " Ones that couldn't be sent before are tried again.")}
+              ` ${tp(count, "It couldn't be sent before, so it's tried again.", "Ones that couldn't be sent before are tried again.")}`}
           </p>
           <div className="flex flex-wrap gap-2">
-            <button className="btn" onClick={run}>Yes, approve {count}</button>
-            <button className="btn-quiet" onClick={() => setConfirming(false)}>Cancel</button>
+            <button className="btn" onClick={run}>{t('Yes, approve {n}', { n: count })}</button>
+            <button className="btn-quiet" onClick={() => setConfirming(false)}>{t('Cancel')}</button>
           </div>
         </div>
       )}
       {progress && (
         <p role="status" className="w-full text-sm text-zinc-300">
-          Approving {progress.at} of {progress.of}…
+          {t('Approving {at} of {of}…', { at: progress.at, of: progress.of })}
         </p>
       )}
       {result && (
         <div role="status" className="w-full text-sm">
           {result.failed.length === 0 ? (
-            <p className="text-emerald-400">Approved and sent all {result.sent}.</p>
+            <p className="text-emerald-400">{t('Approved and sent all {n}.', { n: result.sent })}</p>
           ) : (
             <>
               <p>
-                {result.sent > 0 && `Approved and sent ${result.sent}. `}
-                {result.failed.length === 1
-                  ? "1 couldn't be sent and is still listed below:"
-                  : `${result.failed.length} couldn't be sent and are still listed below:`}
+                {result.sent > 0 && `${t('Approved and sent {n}.', { n: result.sent })} `}
+                {tp(result.failed.length, "{n} couldn't be sent and is still listed below:", "{n} couldn't be sent and are still listed below:")}
               </p>
               <ul className="mt-1 list-disc pl-5 text-red-400">
                 {result.failed.map((f) => (
@@ -287,13 +303,14 @@ export default function Approvals() {
 
   return (
     <div className="space-y-6">
+      <h1 className="text-2xl font-semibold leading-tight">{t('Approvals')}</h1>
       <div className="card">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-lg font-medium">Waiting for you</h2>
+          <h2 className="text-lg font-medium">{t('Waiting for you')}</h2>
           <ApproveAll waiting={(waiting || []).filter((r) => !needsMatch(r))} running={running} setRunning={setRunning} onDone={load} />
         </div>
         {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
-        {waiting && waiting.length === 0 && <p className="text-sm text-zinc-400">Nothing waiting.</p>}
+        {waiting && waiting.length === 0 && <p className="text-sm text-zinc-400">{t('Nothing waiting.')}</p>}
         <ul className="@container">
           {waiting && grouped(waiting).map((g) =>
             g.batch ? (
@@ -307,10 +324,9 @@ export default function Approvals() {
       {/* Never part of Approve all: someone deleted these on purpose, maybe. */}
       {removed && removed.length > 0 && (
         <div className="card">
-          <h2 className="text-lg font-medium">Removed from Radarr or Sonarr</h2>
+          <h2 className="text-lg font-medium">{t('Removed from Radarr or Sonarr')}</h2>
           <p className="mb-2 text-sm text-zinc-400">
-            Someone deleted these there, so they aren't followed any more, and nothing adds them back by itself.
-            Send one again, or close it.
+            {t("Someone deleted these there, so they aren't followed any more, and nothing adds them back by itself. Send one again, or close it.")}
           </p>
           <ul className="@container">
             {removed.map((r) => <WaitingRow key={r.id} r={r} onDone={load} onError={setError} disabled={running} />)}
@@ -319,7 +335,7 @@ export default function Approvals() {
       )}
       {recent && recent.length > 0 && (
         <div className="card">
-          <h2 className="mb-2 text-lg font-medium">Recent requests</h2>
+          <h2 className="mb-2 text-lg font-medium">{t('Recent requests')}</h2>
           <ul className="@container">
             {recent.map((r) => <RequestRow key={r.id} r={r} showUser />)}
           </ul>

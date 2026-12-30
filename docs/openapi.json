@@ -2,9 +2,9 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Requestarr API",
-    "summary": "Let other apps ask for games for the people on your Requestarr.",
-    "description": "Requestarr lets people ask for movies, TV, books and games, and sends what an admin approves to\nRadarr, Sonarr, Bindarr and Arcadarr.\n\nThis API is for other apps that make requests for people, like a game library site. An app can:\n\n- check its key and a person's user name,\n- ask for a game from Arcadarr's list for that person,\n- list that person's game requests and see where each one stands,\n- take back a request that is still waiting for approval.\n\n## Signing calls\n\n1. An admin makes a key for the app in Requestarr: Settings, Apps. Type the app's name and press\n   Make a key. The key starts with `rqa_` and is shown only once.\n2. Send the key on every call, in the `X-Api-Key` header.\n3. Say whose request it is in the `X-Requestarr-User` header: that person's Requestarr user\n   name, in any case. The request then counts as theirs, with their request limits and their\n   alerts.\n\nGood to know:\n\n- A key opens only the routes listed here.\n- Requests made through an app always wait for an admin to approve them in Requestarr, because\n  whoever holds the key can name anyone.\n- A person has to sign in to Requestarr once before an app can ask for them.\n- Call the API from your server, not from a web page: Requestarr turns down `POST` and `DELETE`\n  calls that a browser sends from another site.\n\n## Errors\n\nErrors come back as JSON with a `detail` message written for people, ready to show as it is:\n\n```json\n{\"detail\": \"That app key isn't right. An admin makes one in Requestarr's Settings, under Apps.\"}\n```\n",
-    "version": "0.9.0"
+    "summary": "Let other apps ask for games for people, and scripts and dashboards look after your Requestarr.",
+    "description": "Requestarr lets people ask for movies, TV, books and games, and sends what an admin approves to\nRadarr, Sonarr, Bindarr and Arcadarr.\n\nThis API is for two kinds of callers:\n\n- **Apps that make requests for people**, like a game library site, with an app key.\n- **Scripts and dashboards**, like an uptime board or a nightly copy of the backups, with an admin key.\n\n## Apps that ask for people\n\nAn app can:\n\n- check its key and a person's user name,\n- ask for a game from Arcadarr's list for that person,\n- list that person's game requests and see where each one stands,\n- take back a request that is still waiting for approval.\n\n## Signing calls\n\n1. An admin makes a key for the app in Requestarr: Settings, Apps. Type the app's name and press\n   Make a key. The key starts with `rqa_` and is shown only once.\n2. Send the key on every call, in the `X-Api-Key` header.\n3. Say whose request it is in the `X-Requestarr-User` header: that person's Requestarr user\n   name, in any case. The request then counts as theirs, with their request limits and their\n   alerts.\n\nGood to know:\n\n- An app key opens only the `/api/service` routes.\n- Requests made through an app always wait for an admin to approve them in Requestarr, because\n  whoever holds the key can name anyone.\n- A person has to sign in to Requestarr once before an app can ask for them.\n- Call the API from your server, not from a web page: Requestarr turns down `POST` and `DELETE`\n  calls that a browser sends from another site.\n\n## Scripts and dashboards\n\n1. An admin makes a key in Requestarr: Settings, Apps. Type a name, pick **Admin key** and press\n   Make a key. The key starts with `rqa_` and is shown only once.\n2. Send it on every call, in the `X-Api-Key` header. No `X-Requestarr-User`: an admin key acts\n   as the admin who made it.\n\nGood to know:\n\n- An admin key can do what its admin can, except make or delete keys and restore a backup:\n  those need the admin signed in.\n- It stops working when its admin is turned off or stops being an admin, and goes when they're\n  deleted.\n- The admin routes listed here stay steady between versions. An admin key opens the other\n  admin routes too, but those change with the website and aren't promised.\n- Keep it as safe as a password: whoever holds it is an admin.\n\n## Errors\n\nErrors come back as JSON with a `detail` message written for people, ready to show as it is:\n\n```json\n{\"detail\": \"That app key isn't right. An admin makes one in Requestarr's Settings, under Apps.\"}\n```\n",
+    "version": "0.10.0-beta.1"
   },
   "servers": [
     {
@@ -19,13 +19,520 @@
     }
   ],
   "paths": {
+    "/api/settings/backups": {
+      "get": {
+        "tags": [
+          "backups"
+        ],
+        "summary": "List backups",
+        "description": "Every backup, newest first, and the daily backup's settings.",
+        "operationId": "listBackups",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Listbackups"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or not a working admin key."
+          },
+          "403": {
+            "description": "An admin key can't do this one."
+          }
+        },
+        "security": [
+          {
+            "AdminKey": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "backups"
+        ],
+        "summary": "Back up now",
+        "description": "Makes a backup of the database and profile photos, and answers with its details.",
+        "operationId": "makeBackup",
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Makebackup"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or not a working admin key."
+          },
+          "403": {
+            "description": "An admin key can't do this one."
+          }
+        },
+        "security": [
+          {
+            "AdminKey": []
+          }
+        ]
+      }
+    },
+    "/api/settings/backups/{name}": {
+      "get": {
+        "tags": [
+          "backups"
+        ],
+        "summary": "Download a backup",
+        "description": "The backup file itself (a zip). It holds every key and password hash: keep it private.",
+        "operationId": "downloadBackup",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or not a working admin key."
+          },
+          "403": {
+            "description": "An admin key can't do this one."
+          }
+        },
+        "security": [
+          {
+            "AdminKey": []
+          }
+        ]
+      }
+    },
+    "/api/users": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "List users",
+        "operationId": "listUsers",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response List Users Api Users Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or not a working admin key."
+          },
+          "403": {
+            "description": "An admin key can't do this one."
+          }
+        },
+        "description": "Every user: name, role, whether they're on.",
+        "security": [
+          {
+            "AdminKey": []
+          }
+        ]
+      }
+    },
+    "/api/requests": {
+      "get": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "List requests",
+        "description": "Everyone's requests, newest first. `status` narrows it to one status (pending, approved, downloading, available, declined, failed, removed); `limit` is 100 unless given (500 at most).",
+        "operationId": "listRequests",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "mine",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Mine"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List Requests Api Requests Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or not a working admin key."
+          },
+          "403": {
+            "description": "An admin key can't do this one."
+          }
+        },
+        "security": [
+          {
+            "AdminKey": []
+          }
+        ]
+      }
+    },
+    "/api/requests/{request_id}": {
+      "get": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "One request",
+        "operationId": "getRequest",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Request Api Requests  Request Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or not a working admin key."
+          },
+          "403": {
+            "description": "An admin key can't do this one."
+          }
+        },
+        "description": "A request and where it stands.",
+        "security": [
+          {
+            "AdminKey": []
+          }
+        ]
+      }
+    },
+    "/api/requests/{request_id}/approve": {
+      "post": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "Approve a request",
+        "operationId": "approveRequest",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Approve Api Requests  Request Id  Approve Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or not a working admin key."
+          },
+          "403": {
+            "description": "An admin key can't do this one."
+          }
+        },
+        "description": "Approves a waiting request and sends it to Radarr, Sonarr, Bindarr or Arcadarr. The person hears about it as usual.",
+        "security": [
+          {
+            "AdminKey": []
+          }
+        ]
+      }
+    },
+    "/api/requests/{request_id}/decline": {
+      "post": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "Decline a request",
+        "operationId": "declineRequest",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Decline"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Decline Api Requests  Request Id  Decline Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or not a working admin key."
+          },
+          "403": {
+            "description": "An admin key can't do this one."
+          }
+        },
+        "description": "Declines a waiting request. `reason`, if given, is shown to the person who asked.",
+        "security": [
+          {
+            "AdminKey": []
+          }
+        ]
+      }
+    },
+    "/api/problems": {
+      "get": {
+        "tags": [
+          "problems"
+        ],
+        "summary": "List problem reports",
+        "description": "Everyone's problem reports, newest first. `status` is open, waiting or closed.",
+        "operationId": "listProblems",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "mine",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Mine"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List Problems Api Problems Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or not a working admin key."
+          },
+          "403": {
+            "description": "An admin key can't do this one."
+          }
+        },
+        "security": [
+          {
+            "AdminKey": []
+          }
+        ]
+      }
+    },
     "/api/service/ping": {
       "get": {
         "tags": [
           "service"
         ],
         "summary": "Check the key and a person",
-        "description": "Answers 200 when the app key is right. To check a person as well, name them in `X-Requestarr-User`: `user` and `user_ref` come back null when no profile has that name.",
+        "description": "Answers 200 when the app key is right. To check a person as well, name them in `X-Requestarr-User`: `user` and `user_ref` come back null when no user has that name.",
         "operationId": "ping",
         "security": [
           {
@@ -161,7 +668,7 @@
             }
           },
           "404": {
-            "description": "No Requestarr profile has that user name.",
+            "description": "No Requestarr user has that user name.",
             "content": {
               "application/json": {
                 "schema": {
@@ -323,7 +830,7 @@
             }
           },
           "404": {
-            "description": "No Requestarr profile has that user name.",
+            "description": "No Requestarr user has that user name.",
             "content": {
               "application/json": {
                 "schema": {
@@ -414,7 +921,7 @@
             }
           },
           "404": {
-            "description": "No profile has that user name, or no such request of theirs.",
+            "description": "No user has that user name, or no such request of theirs.",
             "content": {
               "application/json": {
                 "schema": {
@@ -452,7 +959,7 @@
           "system"
         ],
         "summary": "Is it running?",
-        "description": "Answers 200 while Requestarr is running. No key needed: it's for uptime monitors and Docker's health check.",
+        "description": "Answers 200 with ok true while Requestarr is running and can read its database, and 503 with ok false when it can't. No key needed: it's for uptime monitors and Docker's health check.",
         "operationId": "health",
         "responses": {
           "200": {
@@ -464,8 +971,297 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Running, but the database can't be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
           }
         }
+      }
+    },
+    "/api/system/info": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Status",
+        "description": "The version, the database's schema version and size, free disk space, the last backup, the health checks (`checks`: each with `ok`, `detail` and `fix`), the tasks (when each last ran and runs next), `about` (when it started, what it runs on, the data folder) and whether a newer Requestarr is out.",
+        "operationId": "systemInfo",
+        "parameters": [
+          {
+            "name": "checks",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "false leaves out the health checks (System, Tasks doesn't show them).",
+              "default": true,
+              "title": "Checks"
+            },
+            "description": "false leaves out the health checks (System, Tasks doesn't show them)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Systeminfo"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or not a working admin key."
+          },
+          "403": {
+            "description": "An admin key can't do this one."
+          }
+        },
+        "security": [
+          {
+            "AdminKey": []
+          }
+        ]
+      }
+    },
+    "/api/system/events": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Events",
+        "description": "What admins (and Requestarr itself) did, newest first, kept 90 days: `at`, `who` (null for a deleted user or Requestarr itself), `action` (a code such as `user.add`) and `target` (what it was done to). `before` is the last `id` of the page before; `area` keeps one kind (`user`, `backup`, …); `more` says there are older ones.",
+        "operationId": "listEvents",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "exclusiveMaximum": 9223372036854775808
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "name": "area",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-z_]{2,20}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Area"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Events Api System Events Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or not a working admin key."
+          },
+          "403": {
+            "description": "An admin key can't do this one."
+          }
+        },
+        "security": [
+          {
+            "AdminKey": []
+          }
+        ]
+      }
+    },
+    "/api/system/badge": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "What needs a look",
+        "description": "The count on the website's System link: `problems` (failed health checks), `update` (a newer Requestarr is out) and `count`, the two together.",
+        "operationId": "systemBadge",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Badge Api System Badge Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or not a working admin key."
+          },
+          "403": {
+            "description": "An admin key can't do this one."
+          }
+        },
+        "security": [
+          {
+            "AdminKey": []
+          }
+        ]
+      }
+    },
+    "/api/system/updates": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Every version",
+        "description": "Every full Requestarr release from GitHub, newest first, with its notes (Markdown), `running` for the one this server runs and `newer` for ones after it. Empty while looking for new versions is off.",
+        "operationId": "listUpdates",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Update History Api System Updates Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or not a working admin key."
+          },
+          "403": {
+            "description": "An admin key can't do this one."
+          }
+        },
+        "security": [
+          {
+            "AdminKey": []
+          }
+        ]
+      }
+    },
+    "/api/system/jobs/{key}/run": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Run a task now",
+        "description": "Starts one of the tasks listed in System, Tasks at once (`key` from its list). 409 when it's running already.",
+        "operationId": "runJob",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Runjob"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No key, or not a working admin key."
+          },
+          "403": {
+            "description": "An admin key can't do this one."
+          }
+        },
+        "security": [
+          {
+            "AdminKey": []
+          }
+        ]
       }
     }
   },
@@ -496,6 +1292,24 @@
           "request"
         ],
         "title": "AlreadyAsked"
+      },
+      "Decline": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "title": "Decline"
       },
       "GameRequest": {
         "properties": {
@@ -582,7 +1396,8 @@
               "available",
               "declined",
               "failed",
-              "removed"
+              "removed",
+              "freed"
             ],
             "title": "Status",
             "description": "Where it stands: pending (waiting for an admin), approved (sent to Arcadarr), downloading, available (ready to play), declined, or failed (Arcadarr couldn't take it)."
@@ -693,12 +1508,18 @@
           "ok": {
             "type": "boolean",
             "title": "Ok",
-            "description": "Always true while Requestarr is running."
+            "description": "True while Requestarr is running and can read its database."
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "The Requestarr version, like 1.0.0."
           }
         },
         "type": "object",
         "required": [
-          "ok"
+          "ok",
+          "version"
         ],
         "title": "Health"
       },
@@ -795,7 +1616,7 @@
             "title": "Version",
             "description": "Requestarr's version.",
             "examples": [
-              "0.9.0"
+              "0.10.0-beta.1"
             ]
           },
           "app": {
@@ -816,7 +1637,7 @@
               }
             ],
             "title": "User",
-            "description": "The named person's user name as Requestarr spells it. Null when no one was named or no profile has that name.",
+            "description": "The named person's user name as Requestarr spells it. Null when no one was named or no user has that name.",
             "examples": [
               "Kid"
             ]
@@ -831,7 +1652,7 @@
               }
             ],
             "title": "User Ref",
-            "description": "Stays the same for that profile and changes if it's removed and made again under the same name. Keep it to tell that the person an app linked is still the same one.",
+            "description": "Stays the same for that user and changes if they are deleted and made again under the same name. Keep it to tell that the person an app linked is still the same one.",
             "examples": [
               "5f2c0e9a1b7d4c3e"
             ]
@@ -902,7 +1723,8 @@
               "available",
               "declined",
               "failed",
-              "removed"
+              "removed",
+              "freed"
             ],
             "title": "Status"
           },
@@ -997,6 +1819,12 @@
         "description": "An app key, made by an admin in Requestarr's Settings, under Apps (Make a key). It starts with rqa_ and is shown only once.",
         "in": "header",
         "name": "X-Api-Key"
+      },
+      "AdminKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Api-Key",
+        "description": "An admin key, made by an admin in Requestarr's Settings, under Apps (pick \"Admin key\"). It starts with rqa_, is shown only once, and acts as the admin who made it."
       }
     }
   },
@@ -1006,8 +1834,24 @@
       "description": "Routes for other apps. Each call sends an app key (`X-Api-Key`)."
     },
     {
+      "name": "requests",
+      "description": "Requests, for admin keys."
+    },
+    {
+      "name": "problems",
+      "description": "Problem reports, for admin keys."
+    },
+    {
+      "name": "users",
+      "description": "Users, for admin keys."
+    },
+    {
+      "name": "backups",
+      "description": "Backups, for admin keys."
+    },
+    {
       "name": "system",
-      "description": "The health check. No key needed."
+      "description": "The health check (no key needed), and Status for admin keys."
     }
   ]
 }

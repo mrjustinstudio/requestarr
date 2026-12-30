@@ -1,12 +1,16 @@
 // Books: the Ebook / Audiobook / Both choice, and the words for where a book
 // stands in the formats picked.
+import { N, labels, t, tp } from './i18n.js';
 
+// Shown with t(word).
 export const FORMAT_CHOICES = [
-  ['ebook', 'Ebook'],
-  ['audiobook', 'Audiobook'],
-  ['both', 'Both'],
+  ['ebook', N('Ebook')],
+  ['audiobook', N('Audiobook')],
+  ['both', N('Both')],
 ];
-export const FORMAT_LABEL = { ebook: 'Ebook', audiobook: 'Audiobook' };
+export const FORMAT_LABEL = labels({ ebook: N('Ebook'), audiobook: N('Audiobook') });
+// A Request button for a pick: shown with t(REQUEST_AS[pick]).
+export const REQUEST_AS = { both: N('Request both'), ebook: N('Request ebook'), audiobook: N('Request audiobook') };
 const CHOICE_KEY = 'requestarr_book_format';
 
 export function formatsFor(choice) {
@@ -33,8 +37,8 @@ export function startChoice(book) {
 // "Request audiobook", or "Notify me" when only someone else's request is left.
 export function requestWord(book, choice) {
   const fresh = formatsFor(choice).filter((f) => book.formats.some((x) => x.format === f && x.state === 'none'));
-  if (fresh.length === 0) return 'Notify me';
-  return fresh.length === 2 ? 'Request both' : `Request ${FORMAT_LABEL[fresh[0]].toLowerCase()}`;
+  if (fresh.length === 0) return t('Notify me');
+  return t(REQUEST_AS[fresh.length === 2 ? 'both' : fresh[0]]);
 }
 
 // The last choice made on this browser, so a listener isn't asked again.
@@ -68,44 +72,67 @@ export function standing(book, formats) {
   return 'requested';
 }
 
-export const STANDING_WORD = {
-  available: 'On the server',
-  downloading: 'Downloading',
-  requested: 'Requested',
-};
+export const STANDING_WORD = labels({
+  available: N('On the server'),
+  downloading: N('Downloading'),
+  requested: N('Requested'),
+});
 
 // "Book 2 of Mistborn", "Mistborn", or null.
 export function seriesLine(book) {
   if (!book.series) return null;
   const n = book.series_position;
   if (n === null || n === undefined) return book.series;
-  return `Book ${Number.isInteger(n) ? n : n.toFixed(1).replace(/\.0$/, '')} of ${book.series}`;
+  return t('Book {n} of {series}', { n: Number.isInteger(n) ? n : n.toFixed(1).replace(/\.0$/, ''), series: book.series });
 }
 
 export function formatWords(formats) {
-  return formats.length === 2 ? 'ebooks and audiobooks' : formats[0] === 'audiobook' ? 'audiobooks' : 'ebooks';
+  return formats.length === 2 ? t('ebooks and audiobooks') : formats[0] === 'audiobook' ? t('audiobooks') : t('ebooks');
 }
 
 // What to say after asking for many books at once.
-export function bulkNotice(out) {
+// ``user``: the name of who they were asked for (Request options), if not you.
+export function bulkNotice(out, user = null) {
   const reqs = out.requests || [];
   const parts = [];
   if (reqs.length) {
-    const n = reqs.length === 1 ? reqs[0].title : `${reqs.length} books`;
-    if (reqs.every((r) => r.status === 'approved')) parts.push(`${n} requested and on the way.`);
-    else if (reqs.some((r) => r.status === 'failed')) parts.push(`${n} requested, but some couldn't be sent on yet.`);
-    else parts.push(`${n} requested. They wait for approval.`);
+    const one = reqs.length === 1;
+    const title = reqs[0].title;
+    if (user && reqs.every((r) => r.status === 'approved')) {
+      parts.push(one
+        ? t('{title} is requested for {user} and on its way.', { title, user })
+        : tp(reqs.length, '{n} book is requested for {user} and on its way.', '{n} books are requested for {user} and on their way.', { user }));
+    } else if (reqs.every((r) => r.status === 'approved')) {
+      parts.push(one
+        ? t('{title} requested and on the way.', { title })
+        : tp(reqs.length, '{n} book requested and on the way.', '{n} books requested and on the way.'));
+    } else if (reqs.some((r) => r.status === 'failed')) {
+      parts.push(one
+        ? t("{title} requested, but some couldn't be sent on yet.", { title })
+        : tp(reqs.length, "{n} book requested, but some couldn't be sent on yet.", "{n} books requested, but some couldn't be sent on yet."));
+    } else {
+      parts.push(one
+        ? t('{title} requested. They wait for approval.', { title })
+        : tp(reqs.length, '{n} book requested. They wait for approval.', '{n} books requested. They wait for approval.'));
+    }
   }
-  if (out.joined) parts.push(`You're on the list for ${out.joined === 1 ? '1 book' : `${out.joined} books`} someone else asked for.`);
+  if (out.joined) {
+    parts.push(user
+      ? tp(out.joined, '{user} is on the list for {n} book someone else asked for.', '{user} is on the list for {n} books someone else asked for.', { user })
+      : tp(out.joined, "You're on the list for {n} book someone else asked for.", "You're on the list for {n} books someone else asked for."));
+  }
   if (out.skipped && out.skipped.length) {
-    parts.push(`${out.skipped.length === 1 ? '1 was' : `${out.skipped.length} were`} already on the server or yours.`);
+    parts.push(user
+      ? tp(out.skipped.length, '{n} was already on the server or theirs.', '{n} were already on the server or theirs.')
+      : tp(out.skipped.length, '{n} was already on the server or yours.', '{n} were already on the server or yours.'));
   }
-  if (out.unknown) parts.push(`Bindarr couldn't look up ${out.unknown === 1 ? '1 book' : `${out.unknown} books`}.`);
+  if (out.unknown) parts.push(tp(out.unknown, "Bindarr couldn't look up {n} book.", "Bindarr couldn't look up {n} books."));
   return parts.join(' ');
 }
 
-const STATE_WORDS = { available: 'On the server', requested: 'Requested', downloading: 'Downloading' };
-const LOWER = { available: 'on the server', requested: 'requested', downloading: 'downloading' };
+const STATE_WORDS = labels({ available: N('On the server'), requested: N('Requested'), downloading: N('Downloading') });
+// "Ebook on the server": shown with t(FORMAT_IS[state], { format }).
+const FORMAT_IS = { available: N('{format} on the server'), requested: N('{format} requested'), downloading: N('{format} downloading') };
 
 // What's here already: "On the server" when both formats are, "Ebook on the
 // server" or "Ebook on the server · Audiobook requested" when they differ,
@@ -118,7 +145,7 @@ export function formatsLine(book) {
   }
   return book.formats
     .filter((f) => f.state !== 'none')
-    .map((f) => `${FORMAT_LABEL[f.format]} ${LOWER[f.state] || f.state}`)
+    .map((f) => (FORMAT_IS[f.state] ? t(FORMAT_IS[f.state], { format: FORMAT_LABEL[f.format] }) : `${FORMAT_LABEL[f.format]} ${f.state}`))
     .join(' · ');
 }
 

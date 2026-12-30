@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { trailerKey } from '../trailer.js';
+import { t } from '../i18n.js';
 
 // A trailer in a pop-up: YouTube's privacy-enhanced player, Play on YouTube
 // and Close. Esc, Close or a click outside closes it, and focus goes back to
@@ -33,17 +34,17 @@ export default function TrailerDialog({ title, url, onClose }) {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={`Trailer: ${title}`}
+        aria-label={t('Trailer: {title}', { title })}
         className="w-full max-w-4xl space-y-3"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="min-w-0 flex-1 truncate text-lg font-semibold text-zinc-100">{title}</h2>
           <a className="btn-quiet inline-flex h-11 items-center" href={url} target="_blank" rel="noreferrer">
-            Play on YouTube
+            {t('Play on YouTube')}
           </a>
           <button ref={closeButton} type="button" className="btn-quiet h-11" onClick={() => close.current()}>
-            Close
+            {t('Close')}
           </button>
         </div>
         {key ? (
@@ -51,14 +52,14 @@ export default function TrailerDialog({ title, url, onClose }) {
             <iframe
               className="h-full w-full"
               src={`https://www.youtube-nocookie.com/embed/${key}?autoplay=1&rel=0`}
-              title={`Trailer: ${title}`}
+              title={t('Trailer: {title}', { title })}
               referrerPolicy="strict-origin-when-cross-origin"
               allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
               allowFullScreen
             />
           </div>
         ) : (
-          <p className="text-sm text-zinc-300">This trailer can only play on YouTube.</p>
+          <p className="text-sm text-zinc-300">{t('This trailer can only play on YouTube.')}</p>
         )}
       </div>
     </div>

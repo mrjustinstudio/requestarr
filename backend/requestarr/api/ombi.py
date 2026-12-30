@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 from ..auth import require_admin
 from ..db import get_session
 from ..models import User
-from ..services import config, ombi
+from ..services import config, eventlog, ombi
+from ..services.words import tr
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/settings/ombi", tags=["settings"])
@@ -44,11 +45,9 @@ def read_ombi(_: User = Depends(require_admin), db: Session = Depends(get_sessio
     return ombi.public_settings(db)
 
 
-@router.put("")
-def save_ombi(
-    body: OmbiPlace, admin: User = Depends(require_admin), db: Session = Depends(get_session)
-) -> dict:
-    """Check Ombi answers with this key, then save the address and key."""
+def _checked(db: Session, body: OmbiPlace) -> tuple[str, str, int]:
+    """The address and key typed (or the saved key), once Ombi answers with
+    them, and how many users it has."""
     try:
         url = config.clean_url(body.url)
     except ValueError as e:
@@ -56,10 +55,12 @@ def save_ombi(
     saved = ombi.get_settings(db)
     typed = (body.api_key or "").strip()
     if not typed and saved["api_key"] and saved["url"] != url:
-        raise HTTPException(status_code=422, detail="Paste Ombi's API key again for the new address.")
+        raise HTTPException(status_code=422, detail=tr("Paste Ombi's API key again for the new address."))
     key = typed or saved["api_key"]
     if not key:
-        raise HTTPException(status_code=422, detail="Paste Ombi's API key (Ombi: Settings, Ombi, API key).")
+        raise HTTPException(
+            status_code=422, detail=tr("Paste Ombi's API key (Ombi: Settings, Ombi, API key).")
+        )
     api = ombi.OmbiApi(url, key, transport=config.TRANSPORT)
     try:
         users = api.check()
@@ -67,8 +68,25 @@ def save_ombi(
         raise _fail(e) from e
     finally:
         api.close()
+    return url, key, users
+
+
+@router.post("/test")
+def test_ombi(body: OmbiPlace, _: User = Depends(require_admin), db: Session = Depends(get_session)) -> dict:
+    """Check what's typed in the edit window, before Save. Nothing is kept."""
+    _, _, users = _checked(db, body)
+    return {"users": users}
+
+
+@router.put("")
+def save_ombi(
+    body: OmbiPlace, admin: User = Depends(require_admin), db: Session = Depends(get_session)
+) -> dict:
+    """Check Ombi answers with this key, then save the address and key."""
+    url, key, users = _checked(db, body)
     ombi.save_settings(db, url, key)
-    log.info("Ombi connected by profile %s", admin.id)
+    eventlog.write(db, "connection.save", by=admin, target="Ombi")
+    log.info("Ombi connected by user %s", admin.id)
     return ombi.public_settings(db) | {"users": users}
 
 
@@ -76,7 +94,8 @@ def save_ombi(
 def forget_ombi(admin: User = Depends(require_admin), db: Session = Depends(get_session)) -> dict:
     ombi.save_settings(db, None, None)
     ombi.save_matches(db, {})
-    log.info("Ombi forgotten by profile %s", admin.id)
+    eventlog.write(db, "connection.remove", by=admin, target="Ombi")
+    log.info("Ombi forgotten by user %s", admin.id)
     return ombi.public_settings(db)
 
 
@@ -103,14 +122,15 @@ def save_matches(
     clean: dict[str, int] = {}
     for ombi_id, profile in body.matches.items():
         if not ombi_id.strip() or len(ombi_id) > 64:
-            raise HTTPException(status_code=422, detail="That isn't an Ombi user.")
+            raise HTTPException(status_code=422, detail=tr("That isn't an Ombi user."))
         if profile is None:
             continue
         if profile < 0 or (profile and profile not in here):
-            raise HTTPException(status_code=422, detail="That profile isn't here any more. Reload the page.")
+            raise HTTPException(status_code=422, detail=tr("That user isn't here any more. Reload the page."))
         clean[ombi_id] = profile
     ombi.save_matches(db, clean)
-    log.info("Ombi user choices saved by profile %s (%s)", admin.id, len(clean))
+    eventlog.write(db, "settings.save", by=admin, target="ombi_matches")
+    log.info("Ombi user choices saved by user %s (%s)", admin.id, len(clean))
     return _matches_out(db)
 
 
@@ -124,6 +144,8 @@ def import_from_ombi(
         job = ombi.start(db, dry_run=body.dry_run, by=admin.id)
     except ombi.OmbiError as e:
         raise _fail(e) from e
+    if not body.dry_run:
+        eventlog.write(db, "import.ombi", by=admin)
     return job.out()
 
 

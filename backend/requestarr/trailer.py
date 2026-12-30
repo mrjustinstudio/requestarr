@@ -29,6 +29,7 @@ PAGE = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Trailer</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
 <style>
   html, body {{ margin: 0; height: 100%; background: #000; color: #e4e4e7; font: 16px system-ui, sans-serif; }}
   .wrap {{ height: 100%; display: flex; align-items: center; justify-content: center; }}

@@ -56,6 +56,16 @@ def request_changed(db: Session, req, old_status: str) -> None:
     _emit(db, "request_changed", req=req, old_status=old_status)
 
 
+def free_up_asked(db: Session, free_up, user) -> None:
+    """Someone said a movie, show or season is no longer needed."""
+    _emit(db, "free_up_asked", free_up=free_up, user=user)
+
+
+def better_copy_not_found(db: Session, req) -> None:
+    """A better copy is still being looked for an hour after the search."""
+    _emit(db, "better_not_found", req=req)
+
+
 def problem_reported(db: Session, problem) -> None:
     _emit(db, "problem_reported", problem=problem)
 

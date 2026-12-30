@@ -15,6 +15,9 @@ services:
       # here (the narrowest you can), so Requestarr believes the visitor address it
       # passes on. Leave it out when people reach Requestarr directly.
       # - REQUESTARR_TRUSTED_PROXIES=172.18.0.2
+      # Served under a path by that proxy, like https://example.com/requestarr?
+      # Set the path here; the proxy passes it on without stripping it.
+      # - REQUESTARR_URL_BASE=/requestarr
     volumes:
       - ./data:/data
     restart: unless-stopped
