@@ -3,7 +3,7 @@
 All notable changes to Requestarr. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
-## [0.9.1] - unreleased
+## [0.9.1] - 2026-12-30
 
 A security fix for 0.9.0. Nothing else changes, and the database stays as it is.
 
