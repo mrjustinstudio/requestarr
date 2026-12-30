@@ -4,7 +4,7 @@
     "title": "Requestarr API",
     "summary": "Let other apps ask for games for the people on your Requestarr.",
     "description": "Requestarr lets people ask for movies, TV, books and games, and sends what an admin approves to\nRadarr, Sonarr, Bindarr and Arcadarr.\n\nThis API is for other apps that make requests for people, like a game library site. An app can:\n\n- check its key and a person's user name,\n- ask for a game from Arcadarr's list for that person,\n- list that person's game requests and see where each one stands,\n- take back a request that is still waiting for approval.\n\n## Signing calls\n\n1. An admin makes a key for the app in Requestarr: Settings, Apps. Type the app's name and press\n   Make a key. The key starts with `rqa_` and is shown only once.\n2. Send the key on every call, in the `X-Api-Key` header.\n3. Say whose request it is in the `X-Requestarr-User` header: that person's Requestarr user\n   name, in any case. The request then counts as theirs, with their request limits and their\n   alerts.\n\nGood to know:\n\n- A key opens only the routes listed here.\n- Requests made through an app always wait for an admin to approve them in Requestarr, because\n  whoever holds the key can name anyone.\n- A person has to sign in to Requestarr once before an app can ask for them.\n- Call the API from your server, not from a web page: Requestarr turns down `POST` and `DELETE`\n  calls that a browser sends from another site.\n\n## Errors\n\nErrors come back as JSON with a `detail` message written for people, ready to show as it is:\n\n```json\n{\"detail\": \"That app key isn't right. An admin makes one in Requestarr's Settings, under Apps.\"}\n```\n",
-    "version": "0.9.0"
+    "version": "0.9.1"
   },
   "servers": [
     {
@@ -795,7 +795,7 @@
             "title": "Version",
             "description": "Requestarr's version.",
             "examples": [
-              "0.9.0"
+              "0.9.1"
             ]
           },
           "app": {

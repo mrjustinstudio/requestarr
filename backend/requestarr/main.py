@@ -115,12 +115,20 @@ async def lifespan(app: FastAPI):
             task.cancel()
 
 
+# No request body is read past this, signed in or not: without a limit,
+# anyone who can reach the server could send one of any size (to the sign-in
+# page, say) and it would be kept in memory. Bigger ones get 413. Everything
+# but the photo upload is far smaller; that sets its own (api/account.py).
+MAX_BODY = 1024 * 1024
+
+
 def create_app() -> FastAPI:
     # No public API docs: they would list every route, admin ones included.
     app = FastAPI(
         title="Requestarr",
         version=__version__,
         lifespan=lifespan,
+        max_body_size=MAX_BODY,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,

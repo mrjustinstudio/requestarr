@@ -3,6 +3,18 @@
 All notable changes to Requestarr. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.9.1] - unreleased
+
+A security fix for 0.9.0. Nothing else changes, and the database stays as it is.
+
+### Security
+- **No request over 1 MB is read.** Requestarr 0.9.0 read a request body of any size, before
+  sign-in too (the sign-in and first-admin pages), and kept it in memory, so enough big requests
+  could use up its memory and stop it. Now it reads at most 1 MB and answers 413 past that. Your
+  own photo (up to 10 MB) checks its own size, so it still says in its own words when a picture
+  is too big. What Radarr and Sonarr send to the webhook address is never read, so a big one
+  still works.
+
 ## [0.9.0] - 2026-12-27
 
 The first public version, a beta.

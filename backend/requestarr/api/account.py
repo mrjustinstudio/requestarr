@@ -17,7 +17,7 @@ from ..db import get_session
 from ..models import ROLE_ADMIN, User
 from ..passwords import verify_password
 from ..services import avatars, problem_files, unlisted
-from .common import user_out
+from .common import OWN_SIZE_CHECK, user_out
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/account", tags=["account"])
@@ -41,7 +41,8 @@ def set_my_picture(
     return user_out(user)
 
 
-@router.post("/photo")
+# The picture's own limit (avatars.MAX_BYTES) answers, in its own words.
+@router.post("/photo", max_body_size=OWN_SIZE_CHECK)
 async def upload_my_photo(
     request: Request, user: User = Depends(signed_in_user), db: Session = Depends(get_session)
 ) -> dict:

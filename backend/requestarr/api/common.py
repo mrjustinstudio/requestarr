@@ -12,6 +12,12 @@ from ..services.avatars import avatar_out
 
 _USERNAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{1,31}$")
 
+# For a route that checks the size of what it's sent itself (the length it
+# says first, then while reading), or never reads it: FastAPI's own limit
+# (1 MB for the rest of the app, main.py) stays out of its way, so the
+# route's own words always answer. Nothing more is read because of it.
+OWN_SIZE_CHECK = 2**62
+
 
 def clean_username(raw: str) -> str:
     name = " ".join((raw or "").split())
