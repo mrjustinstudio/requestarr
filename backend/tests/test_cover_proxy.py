@@ -6,7 +6,9 @@ machine."""
 from __future__ import annotations
 
 import asyncio
+import io
 import ipaddress
+import os
 import socket
 
 import httpx
@@ -451,7 +453,7 @@ def test_every_failure_says_the_same(c, monkeypatch):
 
 def test_the_pages_load_pictures_only_from_requestarr(app):
     with client_for(app) as nobody:
-        h = nobody.get("/privacy").headers
+        h = nobody.get("/api/auth/status").headers  # the privacy page has its own policy now
     img = next(d for d in h["content-security-policy"].split("; ") if d.startswith("img-src"))
     assert img == "img-src 'self' data: blob:"
     # Other sites' content stays out of the page's process (ZAP 90004).
@@ -512,3 +514,173 @@ def test_it_says_what_it_is(c, monkeypatch):
     assert _get(c, f"https://{SITE}/1.png").status_code == 200
     assert calls[0].headers["user-agent"].startswith("Requestarr/")
     assert "(https://requestarr.app)" in calls[0].headers["user-agent"]
+
+
+# ---- rule 7: a big picture is made smaller ------------------------------------------
+
+
+def _picture(size, mode="RGB", fmt="JPEG", **save) -> bytes:
+    from PIL import Image
+
+    # Noise, so it doesn't pack small.
+    im = Image.frombytes(mode, size, os.urandom(size[0] * size[1] * len(mode)))
+    out = io.BytesIO()
+    im.save(out, fmt, **save)
+    return out.getvalue()
+
+
+def _serve(monkeypatch, data, kind="image/jpeg"):
+    _names(monkeypatch, {SITE: [PUBLIC]})
+    return _site(monkeypatch, lambda r: httpx.Response(200, content=data, headers={"content-type": kind}))
+
+
+def test_a_big_poster_is_made_smaller(c, monkeypatch):
+    from PIL import Image
+
+    big = _picture((1000, 1500), quality=95)  # like TheTVDB's, only bigger
+    assert len(big) > cover_proxy.SHRINK_OVER
+    _serve(monkeypatch, big)
+    r = _get(c, f"https://{SITE}/poster.jpg")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/webp"
+    assert len(r.content) < len(big)
+    with Image.open(io.BytesIO(r.content)) as im:
+        assert im.size == (780, 1170)
+
+
+def test_a_small_picture_goes_as_it_came(c, monkeypatch):
+    small = _picture((120, 180), quality=80)
+    assert len(small) <= cover_proxy.SHRINK_OVER
+    _serve(monkeypatch, small)
+    r = _get(c, f"https://{SITE}/poster.jpg")
+    assert r.headers["content-type"] == "image/jpeg" and r.content == small
+
+
+def test_a_big_picture_that_sees_through_keeps_it(c, monkeypatch):
+    from PIL import Image
+
+    logo = _picture((900, 900), mode="RGBA", fmt="PNG")
+    _serve(monkeypatch, logo, "image/png")
+    r = _get(c, f"https://{SITE}/logo.png")
+    assert r.headers["content-type"] == "image/webp"
+    with Image.open(io.BytesIO(r.content)) as im:
+        assert im.mode == "RGBA" and im.size == (780, 780)
+
+
+def test_a_wide_backdrop_keeps_its_width(c, monkeypatch):
+    from PIL import Image
+
+    _serve(monkeypatch, _picture((780, 439), quality=100))
+    r = _get(c, f"https://{SITE}/backdrop.jpg")
+    assert r.headers["content-type"] == "image/webp"  # it was made again, not sent as it came
+    with Image.open(io.BytesIO(r.content)) as im:
+        assert im.size == (780, 439)
+
+
+def test_a_palette_picture_keeps_what_it_sees_through():
+    from PIL import Image
+
+    im = Image.frombytes("RGB", (900, 900), os.urandom(900 * 900 * 3)).quantize(256)
+    out = io.BytesIO()
+    im.save(out, "PNG", transparency=0)
+    assert len(out.getvalue()) > cover_proxy.SHRINK_OVER
+    kind, data = cover_proxy.shrink("image/png", out.getvalue())
+    with Image.open(io.BytesIO(data)) as small:
+        assert kind == "image/webp" and small.mode == "RGBA" and small.size == (780, 780)
+
+
+def test_a_turned_photo_comes_out_the_right_way_up():
+    from PIL import Image
+
+    exif = Image.Exif()
+    exif[0x0112] = 6  # Orientation: turn 90 degrees to show it
+    kind, data = cover_proxy.shrink("image/jpeg", _picture((1500, 1000), quality=95, exif=exif))
+    with Image.open(io.BytesIO(data)) as small:
+        assert kind == "image/webp" and small.size == (780, 1170)
+        assert small.getexif().get(0x0112) in (None, 1)
+
+
+def test_an_rgb_picture_with_a_see_through_colour_keeps_it():
+    from PIL import Image
+
+    im = Image.frombytes("RGB", (900, 900), os.urandom(900 * 900 * 3))
+    im.paste((0, 0, 0), (0, 0, 300, 300))  # the see-through colour, in one corner
+    out = io.BytesIO()
+    im.save(out, "PNG", transparency=(0, 0, 0))
+    kind, data = cover_proxy.shrink("image/png", out.getvalue())
+    with Image.open(io.BytesIO(data)) as small:
+        assert kind == "image/webp" and small.mode == "RGBA"
+        assert small.getpixel((10, 10))[3] == 0 and small.getpixel((700, 700))[3] == 255
+
+
+def test_a_big_turned_photo_decodes_smaller_and_comes_out_upright(monkeypatch):
+    from PIL import Image
+
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    out = io.BytesIO()
+    Image.effect_noise((7000, 4700), 60).convert("RGB").save(out, "JPEG", quality=80, exif=exif)
+    # 33 million pixels: only made smaller because a JPEG decodes at 1/4 here.
+    assert 7000 * 4700 > cover_proxy.SHRINK_PIXELS
+    decoded = []
+    real = Image.Image.thumbnail
+    monkeypatch.setattr(
+        Image.Image, "thumbnail", lambda im, *a, **k: decoded.append(im.size) or real(im, *a, **k)
+    )
+    kind, data = cover_proxy.shrink("image/jpeg", out.getvalue())
+    with Image.open(io.BytesIO(data)) as small:
+        assert kind == "image/webp" and small.size == (780, 1162)
+    [(w, h)] = decoded
+    assert (w, h) == (1175, 1750)  # upright, at 1/4, still bigger than what it ends up
+
+
+def test_a_grey_pictures_profile_isnt_put_on_its_colour_copy():
+    from PIL import Image, ImageCms
+
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    out = io.BytesIO()
+    Image.effect_noise((1000, 1500), 80).save(out, "JPEG", quality=95, icc_profile=profile)
+    kind, data = cover_proxy.shrink("image/jpeg", out.getvalue())
+    with Image.open(io.BytesIO(data)) as small:
+        assert kind == "image/webp" and "icc_profile" not in small.info
+
+
+def test_its_colour_profile_goes_along():
+    from PIL import Image, ImageCms
+
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    kind, data = cover_proxy.shrink("image/jpeg", _picture((1000, 1500), quality=95, icc_profile=profile))
+    with Image.open(io.BytesIO(data)) as small:
+        assert kind == "image/webp" and small.info.get("icc_profile") == profile
+
+
+def test_a_16_bit_grey_picture_goes_as_it_came():
+    from PIL import Image
+
+    im = Image.frombytes("I;16", (700, 700), os.urandom(700 * 700 * 2))
+    out = io.BytesIO()
+    im.save(out, "PNG")
+    data = out.getvalue()
+    assert len(data) > cover_proxy.SHRINK_OVER
+    assert cover_proxy.shrink("image/png", data) == ("image/png", data)
+
+
+def test_a_picture_that_breaks_while_it_loads_goes_as_it_came(c, monkeypatch):
+    big = _picture((700, 700), fmt="PNG")
+    # The second IDAT chunk's name damaged: it opens, then Pillow raises
+    # SyntaxError ("broken PNG file") as it's read, which is no OSError.
+    second = big.index(b"IDAT", big.index(b"IDAT") + 4)
+    broken = big[:second] + b"ID!T" + big[second + 4 :]
+    assert cover_proxy.shrink("image/png", broken) == ("image/png", broken)
+    _serve(monkeypatch, broken, "image/png")
+    r = _get(c, f"https://{SITE}/broken.png")
+    assert r.status_code == 200 and r.content == broken
+
+
+def test_a_picture_with_too_many_pixels_or_unreadable_goes_as_it_came(c, monkeypatch):
+    big = _picture((1000, 1500), quality=95)
+    monkeypatch.setattr(cover_proxy, "SHRINK_PIXELS", 1000)
+    _serve(monkeypatch, big)
+    assert _get(c, f"https://{SITE}/a.jpg").content == big
+    # JPEG's first bytes, then nothing a JPEG reader can use.
+    broken = JPEG + b"\x00" * (cover_proxy.SHRINK_OVER + 1)
+    assert cover_proxy.shrink("image/jpeg", broken) == ("image/jpeg", broken)

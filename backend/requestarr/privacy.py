@@ -10,6 +10,7 @@ import html
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 
+from .inline_style import style_hash
 from .services.alerts import KEEP_DAYS
 from .services.eventlog import KEEP_DAYS as EVENT_DAYS
 from .services.searches import KEEP as KEEP_SEARCHES
@@ -172,14 +173,21 @@ SECTIONS = [
     ),
 ]
 
-STYLE = """<style>
+CSS = """
   body { font: 16px/1.5 system-ui, sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem;
          background: #09090b; color: #e4e4e7; }
   h1, h2 { color: #fbbf24; font-weight: 600; }
   h1 { font-size: 1.5rem; } h2 { font-size: 1.1rem; margin-top: 1.5rem; }
   a { color: #fbbf24; }
   .note, .langs { color: #a1a1aa; font-size: 0.9rem; margin-top: 2rem; }
-</style>"""
+"""
+STYLE = f"<style>{CSS}</style>"
+# Its own policy (the site-wide one, main.py, only fills in what's missing):
+# a page of words, its own style block (by its hash) and the tab icon.
+CSP = (
+    f"default-src 'none'; style-src {style_hash(CSS)}; img-src 'self'; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
 
 
 def page(language: str | None) -> tuple[str, str]:
@@ -226,4 +234,7 @@ def add_privacy_page(app: FastAPI) -> None:
     def privacy(lang: str | None = None) -> HTMLResponse:
         # ?lang= only picks one of the five; anything else is ignored.
         body, code = page(lang if lang in LANGUAGES else LANGUAGE.get())
-        return HTMLResponse(body, headers={"Content-Language": code, "Vary": "Accept-Language"})
+        return HTMLResponse(
+            body,
+            headers={"Content-Language": code, "Vary": "Accept-Language", "Content-Security-Policy": CSP},
+        )

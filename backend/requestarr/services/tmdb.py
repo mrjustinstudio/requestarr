@@ -9,6 +9,7 @@ browser.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import httpx
@@ -67,6 +68,20 @@ def set_key(db: Session, key: str | None) -> None:
 
 def poster(path: str | None) -> str | None:
     return f"{IMAGE}{path}" if path else None
+
+
+# A TMDB picture at any of its sizes: /t/p/original/abc.jpg, /t/p/w500/abc.jpg.
+_ANY_SIZE = re.compile(r"(https?://image\.tmdb\.org/t/p/)[a-z0-9]+(/[A-Za-z0-9_.-]+)")
+
+
+def sized_poster(url: str | None) -> str | None:
+    """A poster address as Requestarr shows and sends posters: a TMDB one at
+    w342 (about 30 KB), whatever size it names. Radarr gives `original`
+    (about 1.8 MB), and requests saved from it keep that, so this is used
+    wherever a poster is shown or sent, not only when it's saved. Any other
+    address stays as it is."""
+    m = _ANY_SIZE.fullmatch(url) if url else None
+    return f"{m.group(1)}w342{m.group(2)}" if m else url
 
 
 def photo(path: str | None) -> str | None:

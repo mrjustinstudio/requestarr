@@ -25,14 +25,21 @@ can be:
 6. At most MAX_BYTES, read in pieces and stopped as soon as it's over; the
    whole fetch, redirects included, within TOTAL_SECONDS; at most AT_ONCE
    fetches at a time; kept in memory (at most CACHE_BYTES) for a while.
+7. A big one (over SHRINK_OVER) is made smaller first: some sites send
+   full-size posters (TheTVDB's through Sonarr, about 560 KB), and a search
+   page shows twenty.
 
-It needs only httpx, so another app can take this file as it is.
+It needs only httpx, and Pillow for rule 7 (without it, pictures are sent as
+they came), so another app can take this file as it is.
 """
 
 from __future__ import annotations
 
 import asyncio
+import io
 import ipaddress
+import logging
+import math
 import socket
 import time
 from collections import OrderedDict
@@ -42,6 +49,13 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from .. import __version__
+
+try:
+    from PIL import Image, ImageOps
+except ImportError:  # another app without Pillow: pictures go as they came
+    Image = None
+
+log = logging.getLogger(__name__)
 
 MAX_BYTES = 10 * 1024 * 1024
 TOTAL_SECONDS = 15.0
@@ -53,6 +67,16 @@ AT_ONCE = 6
 PORTS = {"http": (80, 8080), "https": (443, 8443)}
 CACHE_SECONDS = 6 * 3600
 CACHE_BYTES = 64 * 1024 * 1024
+# Rule 7: a JPEG, PNG or WebP over this is made at most SHRINK_BOX (a title
+# page's backdrop is 780 wide; a poster shows at 342 or less), as WebP.
+# Animated ones, ones in other modes (16-bit, CMYK...), and any that would
+# still be more than SHRINK_PIXELS as decoded (TMDB's originals are about 6
+# million, 4K fanart 8.3; a JPEG decodes at a smaller size) stay as they came:
+# making those smaller would cost more memory than it saves.
+SHRINK_OVER = 250 * 1024
+SHRINK_BOX = (780, 1170)
+SHRINK_PIXELS = 24_000_000
+SHRINK_MODES = {"RGB", "RGBA", "L", "LA", "P", "PA"}
 # Wikimedia wants clients to say what they are and where to read about them.
 USER_AGENT = f"Requestarr/{__version__} (https://requestarr.app)"
 # IPv6 addresses that carry an IPv4 address in their last 32 bits, which
@@ -85,6 +109,43 @@ def picture_kind(data: bytes) -> str | None:
     if data[4:8] == b"ftyp" and data[8:12] in (b"avif", b"avis"):
         return "image/avif"
     return None
+
+
+def shrink(kind: str, data: bytes) -> tuple[str, bytes]:
+    """(kind, bytes) of a big picture made smaller (rule 7); any other, or
+    one Pillow can't read, as it came."""
+    if Image is None or len(data) <= SHRINK_OVER or kind not in ("image/jpeg", "image/png", "image/webp"):
+        return kind, data
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            if im.mode not in SHRINK_MODES or getattr(im, "is_animated", False):
+                return kind, data
+            # A JPEG decodes at 1/2 to 1/8 of its size where that's still at
+            # least the size it ends up (worked out the right way up, since
+            # a photo can be stored turned), so a big one isn't decoded whole.
+            turned = im.getexif().get(0x0112) in (5, 6, 7, 8)
+            upright = im.size[::-1] if turned else im.size
+            scale = min(SHRINK_BOX[0] / upright[0], SHRINK_BOX[1] / upright[1], 1)
+            end = (math.ceil(upright[0] * scale), math.ceil(upright[1] * scale))
+            im.draft(None, end[::-1] if turned else end)
+            # Counted after that: what is decoded is what costs memory.
+            if im.width * im.height > SHRINK_PIXELS:
+                return kind, data
+            # A grey picture's profile is for grey; it's made colour below.
+            profile = im.info.get("icc_profile") if im.mode not in ("L", "LA") else None
+            see_through = im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info
+            ImageOps.exif_transpose(im, in_place=True)
+            want = "RGBA" if see_through else "RGB"
+            small = im if im.mode == want else im.convert(want)
+            small.thumbnail(SHRINK_BOX, Image.Resampling.LANCZOS)
+            out = io.BytesIO()
+            # Its colour profile too, or Adobe RGB and Display P3 covers look dull.
+            small.save(out, "WEBP", quality=80, **({"icc_profile": profile} if profile else {}))
+    except Exception:  # noqa: BLE001 -- only to save bytes: any trouble, and it goes as it came
+        log.debug("Couldn't make a picture smaller", exc_info=True)
+        return kind, data
+    smaller = out.getvalue()
+    return ("image/webp", smaller) if len(smaller) < len(data) else (kind, data)
 
 
 def check_url(url: str) -> tuple[str, str, int, str]:
@@ -284,5 +345,6 @@ async def fetch(url: str, *, allow: Collection[tuple[str, int]] = ()) -> tuple[s
             kind, data = await asyncio.wait_for(_fetch(url, allow), TOTAL_SECONDS)
         except TimeoutError as e:
             raise CoverUnavailable("too slow") from e
+        kind, data = await asyncio.to_thread(shrink, kind, data)
     _keep(url, kind, data)
     return kind, data

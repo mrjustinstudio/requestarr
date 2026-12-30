@@ -1713,7 +1713,7 @@ describe('Following requests and problems', () => {
     const none = { url: null, api_key_set: false, ready: false };
     const tracking = {
       minutes: 5,
-      hooks: { radarr: '/api/hooks/radarr?token=abc' },
+      hooks: { radarr: '/api/hooks/radarr?token=abc', lidarr: '/api/hooks/lidarr?token=abc' },
       last: { radarr: { at: '2026-12-10T20:00:00+00:00', checked: 2, changed: 1, ready: 1, problems: [] } },
     };
     mockFetch({
@@ -1735,6 +1735,12 @@ describe('Following requests and problems', () => {
     );
     expect(screen.getByText(/Every 5 minutes/)).toBeInTheDocument();
     expect(screen.getByText(/Radarr: 2 checked at/)).toBeInTheDocument();
+    // Lidarr's has its name and where to paste it, like the others.
+    expect(screen.getByLabelText('Lidarr webhook address')).toHaveValue(
+      `${window.location.origin}/api/hooks/lidarr?token=abc`,
+    );
+    expect(screen.getByText('Lidarr: not checked yet')).toBeInTheDocument();
+    expect(screen.getByText(/^Lidarr: Settings, Connect, \+, Webhook/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Check now' }));
     expect(await screen.findByRole('status')).toHaveTextContent('Checked 3 requests: 1 moved on, 1 ready.');
   });

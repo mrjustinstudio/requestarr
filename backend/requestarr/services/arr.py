@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from . import progress, reach
+from . import progress, reach, tmdb
 from .words import Words, now, say, tr
 
 log = logging.getLogger(__name__)
@@ -333,10 +333,11 @@ def _app_json(r: httpx.Response) -> bool:
 
 
 def _poster(item: dict) -> str | None:
+    """Radarr's and Sonarr's poster, a TMDB one at the size shown (w342)."""
     for img in item.get("images") or []:
         if img.get("coverType") == "poster":
-            return img.get("remoteUrl") or img.get("url")
-    return item.get("remotePoster")
+            return tmdb.sized_poster(img.get("remoteUrl") or img.get("url"))
+    return tmdb.sized_poster(item.get("remotePoster"))
 
 
 class Radarr(ArrClient):

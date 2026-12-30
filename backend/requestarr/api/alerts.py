@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from ..auth import current_user
 from ..db import get_session
 from ..models import Alert, AlertTarget, User, utcnow
-from ..services import alerts, outgoing, personal, push, webpush
+from ..services import alerts, outgoing, personal, push, tmdb, webpush
 from ..services.words import tr
 
 log = logging.getLogger(__name__)
@@ -35,7 +35,7 @@ def _out(a: Alert) -> dict:
         "title": a.title,
         "body": a.body,
         "link": a.link,
-        "poster": a.poster,
+        "poster": tmdb.sized_poster(a.poster),
         "created_at": a.created_at.isoformat() if a.created_at else None,
         "read": a.read_at is not None,
     }

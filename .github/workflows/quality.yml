@@ -188,8 +188,8 @@ jobs:
         # or 403 (missing_auth); if Schemathesis still says "Authentication
         # failed", this step fails too, since those routes weren't really
         # tried. The next step checks the admin is still signed in. The routes
-        # other apps call take an app key, not a sign-in: the step after has
-        # them.
+        # other apps call take an app key, not a sign-in: two steps on, after
+        # a fresh key, have them.
         run: |
           set -o pipefail
           "$RUNNER_TEMP/st/bin/st" --config-file .github/schemathesis.toml run "$FULL_OPENAPI" \
@@ -221,9 +221,13 @@ jobs:
           python3 .github/scripts/no_auth_failed.py "$RUNNER_TEMP/schemathesis.log"
       - name: Still up, and still signed in as the admin
         run: python3 .github/scripts/still_admin.py Schemathesis
+      - name: A fresh app key
+        # The run above tried deleting app keys too, so ci-app's may be gone
+        # (on 40e8a42 it was, and every app route answered only 401).
+        run: python3 .github/scripts/ci_people.py --fresh-app-key
       - name: The routes other apps call, with an app key, must never answer a server error
         # They take an app key (X-Api-Key), not a sign-in, so the run above
-        # only got 401 from them. ci_people.py made the ci-app key. First with
+        # only got 401 from them. The step before made a fresh ci-app key. First with
         # the person's name (X-Requestarr-User) made up too, then as
         # ci-member, so the odd input reaches the request code itself. Here
         # "Authentication failed" would mean the key wasn't taken.

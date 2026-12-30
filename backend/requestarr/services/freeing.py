@@ -45,7 +45,7 @@ from ..models import (
     utcnow,
 )
 from . import along as alongs
-from . import config, discover, eventlog, events, followers, library, progress, watching
+from . import config, discover, eventlog, events, followers, library, progress, tmdb, watching
 from .arr import ArrError, movie_result, series_result
 from .words import Words, english, now, say, tr
 
@@ -401,7 +401,7 @@ def _entry(db: Session, row: FreeUp, item: dict | None) -> dict:
         "season": row.season,
         "title": row.title,
         "year": row.year,
-        "poster": row.poster,
+        "poster": tmdb.sized_poster(row.poster),
         "label": now(label_words(row)),
         "size": size,
         "requested_by": [names.get(u, "?") for u in askers],

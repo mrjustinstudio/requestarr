@@ -285,10 +285,11 @@ function LinksCard() {
   );
 }
 
-const APP_NAME = { radarr: 'Radarr', sonarr: 'Sonarr', bindarr: 'Bindarr', arcadarr: 'Arcadarr' };
+const APP_NAME = { radarr: 'Radarr', sonarr: 'Sonarr', lidarr: 'Lidarr', bindarr: 'Bindarr', arcadarr: 'Arcadarr' };
 const WHERE_HOOK = labels({
   radarr: N('Radarr: Settings, Connect, +, Webhook. Tick On Grab, On Import and On Upgrade, method POST.'),
   sonarr: N('Sonarr: Settings, Connect, +, Webhook. Tick On Grab, On Import and On Upgrade, method POST.'),
+  lidarr: N('Lidarr: Settings, Connect, +, Webhook. Tick On Grab, On Release Import and On Upgrade, method POST.'),
   bindarr: N('Bindarr: Settings, Notifications, Generic webhook URL, with the grab and import events on.'),
   arcadarr: N('Arcadarr: Settings, Notifications, Generic webhook, URL.'),
 });
@@ -669,7 +670,7 @@ function MusicBrainzCard() {
   return (
     <div className="card flex flex-col gap-3">
       <CardHead title="MusicBrainz">
-        {t("For artists and albums Lidarr doesn't have yet, Requestarr asks MusicBrainz for the albums and tracks. Only the artist's or album's MusicBrainz id is sent, never who asked, and answers are kept for up to a day. Covers load in each person's browser from the Cover Art Archive.")}
+        {t("For artists and albums Lidarr doesn't have yet, Requestarr asks MusicBrainz for the albums and tracks. Only the artist's or album's MusicBrainz id is sent, never who asked, and answers are kept for up to a day. Requestarr fetches the covers from the Cover Art Archive, so browsers never visit it.")}
       </CardHead>
       <CardBody>
         {on !== null && (
@@ -718,7 +719,7 @@ function ListenBrainzCard() {
   return (
     <div className="card flex flex-col gap-3">
       <CardHead title="ListenBrainz">
-        {t("For Discover's Popular albums, Requestarr asks ListenBrainz once a day for the albums most played on its site last week. Only Requestarr's name, version and website address (requestarr.app) are sent, nothing about the server or its people. Covers load in each person's browser from the Cover Art Archive.")}
+        {t("For Discover's Popular albums, Requestarr asks ListenBrainz once a day for the albums most played on its site last week. Only Requestarr's name, version and website address (requestarr.app) are sent, nothing about the server or its people. Requestarr fetches the covers from the Cover Art Archive, so browsers never visit it.")}
       </CardHead>
       <CardBody>
         {on !== null && (

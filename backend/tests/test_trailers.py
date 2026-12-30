@@ -1,10 +1,13 @@
 """Trailers: the /trailer page the phone app plays them in, YouTube's player
 allowed in the website's pop-up, and "Send to my phone" for the Apple TV."""
 
+import re
+
 import httpx
 import pytest
 
 from requestarr.api import requests as requests_api
+from requestarr.inline_style import style_hash
 from requestarr.services import config, discover, titles
 
 from .conftest import client_for
@@ -66,9 +69,23 @@ def test_the_trailer_page_only_takes_a_youtube_id(app, video):
 
 
 def test_the_website_may_show_youtubes_player_and_nothing_else(app):
-    csp = client_for(app).get("/privacy").headers["content-security-policy"]
+    csp = client_for(app).get("/api/auth/status").headers["content-security-policy"]
     assert "frame-src https://www.youtube-nocookie.com;" in csp
     assert "frame-ancestors 'none'" in csp and "default-src 'self'" in csp
+    # Styles from its own files only, never style="..." written into a page.
+    assert "style-src 'self';" in csp and "unsafe-inline" not in csp
+
+
+@pytest.mark.parametrize("path", [f"/trailer?v={TRAILER}", "/trailer?v=abc", "/privacy", "/privacy?lang=de"])
+def test_a_page_with_its_own_style_block_lets_in_only_that(app, path):
+    r = client_for(app).get(path)
+    csp = r.headers["content-security-policy"]
+    assert "unsafe-inline" not in csp and "script-src" not in csp
+    [css] = re.findall(r"<style>(.*?)</style>", r.text, re.S)
+    styles = next(d for d in csp.split("; ") if d.startswith("style-src "))
+    assert styles == f"style-src {style_hash(css)}"
+    assert "img-src 'self'" in csp  # the tab icon
+    assert "style=" not in r.text  # nothing the hash doesn't cover
 
 
 def test_the_privacy_page_names_youtube(app):

@@ -5,55 +5,6 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Security
-- **A "that doesn't fit" answer (422) no longer repeats what was sent**, so a typed password
-  isn't sent back. Each error keeps `loc`, `msg` and `type`; `input` and `ctx` are left out
-  (the API description always had them as optional), and at most 50 errors are listed.
-- **A member's test alert no longer names the mail server.** When the test email can't go out
-  because of the mail server's name, its port or the sender address, a member sees "The email
-  didn't go out. An admin can see why in the log." and the reason goes to the log. Admins, and
-  roles that change settings, still see the whole reason.
-- **Pictures come through Requestarr.** Posters, covers, cast photos and logos from TMDB,
-  MusicBrainz, Bindarr's book sites and the others are fetched by Requestarr
-  (`GET /api/covers?url=`), so the website loads pictures only from Requestarr itself
-  (`img-src 'self' data: blob:`, no longer any https site) and those sites don't see who looks at
-  what. Requestarr fetches only http(s) addresses on the usual ports with no name or password in
-  them, only from public addresses (never the home network, this machine or the NAS, including an
-  IPv4 address carried inside an IPv6 one, and site-local IPv6: the name is looked up once and
-  the connection goes to that checked address, and every redirect is checked the same way, at
-  most 5), with no cookies or keys sent along, only pictures judged by their bytes (JPEG, PNG,
-  WebP, GIF or AVIF, never SVG) of at most 10 MB, a few at a time and within 15 seconds, and
-  keeps them in memory (64 MB at most) for six hours. A picture it can't get shows a plain
-  placeholder. The privacy page says so. The phone and TV apps still load pictures straight from
-  those sites. Copied from Bindarr, with those extra address checks.
-- **Pages keep other sites' content apart** (`Cross-Origin-Embedder-Policy: credentialless` and
-  `Cross-Origin-Resource-Policy: same-origin`). YouTube's trailer player is marked to load under
-  it; browsers that can't load it that way (Firefox today) show **Play on YouTube** in the
-  trailer pop-up instead of the player.
-
-### Changed
-- **The phone app's opening screen follows the phone's light or dark setting.** In light mode it's
-  the magnifying glass in indigo and pink on a pale background (#eef0ff); in dark mode, the same
-  look as before (#141641), larger. The mark is about half the screen's width on an iPhone, and
-  Android 12 and later show all of it, with no corner cut. It's the same whichever app icon is
-  picked. It comes with the next phone build.
-
-### Fixed
-- **A beta is offered the next beta.** The update check left every beta out of GitHub's list, so
-  someone on a beta only ever heard about a full release. Now a beta is offered the next beta,
-  or the full release if that's newer (0.10.0-beta.1, then 0.10.0-beta.2, then 0.10.0), and
-  System, Updates lists the betas with a **Beta** mark. A full release is still only offered
-  full releases and never lists a beta. 0.10.0-beta.1 is affected.
-- **My account no longer jumps while it loads.** Its cards came in one by one, each pushing the
-  others down; now they show together once they've loaded (at most 4 seconds).
-- **A website address with a NUL in it** (like `/a%00b`) answers "Not found" instead of a server
-  error.
-- **A request body with NaN, Infinity or 1e999 in it, nested very deep, or not text at all**
-  (bytes sent as something other than JSON) gets the usual "that doesn't fit" answer (422)
-  instead of a server error, on every route that takes a body.
-- **A long odd game name** sent by another app is matched quickly: names are cut to 300
-  characters before the tags in brackets are taken off.
-
 ## [0.10.0-beta.1] - 2026-12-30
 
 A beta: the image tag is `:beta` (or `:0.10.0-beta.1`); `:latest` stays on 0.9.1.
@@ -69,6 +20,11 @@ it changes it, and everything you set up keeps working. Three things to know:
    the container yourself, that no longer works.
 
 ### Changed
+- **The phone app's opening screen follows the phone's light or dark setting.** In light mode it's
+  the magnifying glass in indigo and pink on a pale background (#eef0ff); in dark mode, the same
+  look as before (#141641), larger. The mark is about half the screen's width on an iPhone, and
+  Android 12 and later show all of it, with no corner cut. It's the same whichever app icon is
+  picked. It comes with the next phone build.
 - **Releases are signed and carry a parts list.** Each image has a build record (SLSA provenance)
   and a parts list (SBOM, SPDX) of every package inside it, and is signed through Sigstore by
   GitHub. Check a download with `gh attestation verify oci://ghcr.io/mrjustinstudio/requestarr:<version>
@@ -181,8 +137,79 @@ it changes it, and everything you set up keeps working. Three things to know:
 - The new-version check asks GitHub for the list of releases (`/releases`) instead of only the
   latest one, and keeps their notes for System, Updates. Still once a day, still nothing sent
   about your server. The banner's "What's new" opens System, Updates.
+- **The phone asks for alerts only when you turn them on**: it no longer asks right after
+  sign-in. Tap Turn on phone alerts on Me. A phone that already allows them is signed up again
+  after each sign-in, as before.
+- **The phone and TV apps ask for less**: no Face ID entry on the iPhone or Apple TV (nothing
+  used it), and the Android app no longer lists the storage, fingerprint, Face ID or overlay
+  rights (the photo picker needs none of them).
+- **Only what's set up shows** (website, phone and TV): movies, TV, books, comics and games whose
+  app isn't connected (Radarr, Sonarr, Bindarr, Arcadarr) are gone from Search's filters,
+  Discover's tabs and person pages, for everyone; People needs movies or TV. With nothing
+  connected, Search and Discover say so. The sign-in status (and the phone and TV sign-in) lists
+  the kinds that are set up, and a newly connected app shows at once.
+- **Title page buttons** (website and phone; the icons and cast cards on the TV too): every button has an icon. On the server shows a
+  check across the row; Get a better copy and Report a problem sit side by side, with their forms
+  opening under them; "Watch the trailer" is now Trailer, sharing a row evenly with TMDB and IMDb,
+  which show that they open a website. Cast and crew cards are all one shape: two lines for the
+  name and one for who they play. The Apple TV draws the same Ionicons as the phone
+  (`@expo/vector-icons` in `tv/`).
+- **Search as you type**, on the website, phone and Apple TV: results start at 2 letters, once
+  typing pauses (the TV waits a little longer). With no filter picked, Search looks in movies,
+  TV, books, games, comics and people at once and shows them in labelled rows, each filling in as
+  its source answers; a source that can't be reached says so in its own row. Movies, TV, Books,
+  Games, Comics and People are now filters: pick any number, before or after typing; filtering
+  what's already found doesn't search again, and All goes back to everything. A search for older
+  words is stopped when new ones are typed. To go easy on the server and its sources, each
+  source's answer is kept for 5 minutes on the server and for the session in the app, the same
+  search running twice at once asks once, a source that says "too many requests" is left to rest
+  for a minute, and one person can't run more than about 8 searches a second. Recent searches
+  keep a search of every kind as "All".
+- The health check (`/api/system/health`) also gives the version, and answers 503 when the
+  database can't be read.
+- **TMDB's notice moved to About** (My account on the website, Me, About in the phone app), with
+  TMDB's logo and its exact wording. Discover and title and people pages show TMDB's logo with a
+  small "i" that opens the notice, instead of the full sentence. About also lists the other credits,
+  the license and a link to the source code. The Apple TV app keeps the notice on its pages, in
+  TMDB's exact wording.
+- In the dark look, faint grey words and text box outlines are a little lighter, so they read at
+  WCAG AA contrast. The Delete for good button has white words on a darker red, for the same
+  reason.
 
 ### Security
+- **Pages take styles from Requestarr's own files only.** The website's policy no longer
+  allows `'unsafe-inline'` styles, so a `style="..."` slipped into a page does nothing. The
+  privacy and trailer pages, which have their own small style block, let in exactly that block
+  (by its sha256 hash) and nothing else.
+- **A "that doesn't fit" answer (422) no longer repeats what was sent**, so a typed password
+  isn't sent back. Each error keeps `loc`, `msg` and `type`; `input` and `ctx` are left out
+  (the API description always had them as optional), and at most 50 errors are listed.
+- **A member's test alert no longer names the mail server.** When the test email can't go out
+  because of the mail server's name, its port or the sender address, a member sees "The email
+  didn't go out. An admin can see why in the log." and the reason goes to the log. Admins, and
+  roles that change settings, still see the whole reason.
+- **Pictures come through Requestarr.** Posters, covers, cast photos and logos from TMDB,
+  MusicBrainz, Bindarr's book sites and the others are fetched by Requestarr
+  (`GET /api/covers?url=`), so the website loads pictures only from Requestarr itself
+  (`img-src 'self' data: blob:`, no longer any https site) and those sites don't see who looks at
+  what. Requestarr fetches only http(s) addresses on the usual ports with no name or password in
+  them, only from public addresses (never the home network, this machine or the NAS, including an
+  IPv4 address carried inside an IPv6 one, and site-local IPv6: the name is looked up once and
+  the connection goes to that checked address, and every redirect is checked the same way, at
+  most 5), with no cookies or keys sent along, only pictures judged by their bytes (JPEG, PNG,
+  WebP, GIF or AVIF, never SVG) of at most 10 MB, a few at a time and within 15 seconds, and
+  keeps them in memory (64 MB at most) for six hours. A JPEG, PNG or WebP over 250 KB, not an
+  animated one (TheTVDB's posters through Sonarr are about 560 KB), is made smaller first: at
+  most 780 by 1,170 pixels, as WebP, with its colour profile. TMDB posters are shown and sent at
+  TMDB's w342 size (about 30 KB), whatever size Radarr gave (`original`, about 1.8 MB) or a
+  request was saved with, on the website, in the apps and in alerts; saved requests keep their
+  address. A picture it can't get shows a plain placeholder. The privacy page says so. The phone
+  and TV apps still load pictures straight from those sites. Copied from Bindarr, with those
+  extra address checks.
+- **Pages keep other sites' content apart** (`Cross-Origin-Embedder-Policy: credentialless` and
+  `Cross-Origin-Resource-Policy: same-origin`). YouTube's trailer player is marked to load under
+  it; browsers that can't load it that way (Firefox today) show **Play on YouTube** in the
+  trailer pop-up instead of the player.
 - **Signing out ends the sign-in on the server.** Requestarr 0.9.0's Sign out only cleared the
   browser's cookie, so a copy of the cookie kept working for up to 30 days. Now each sign-in is
   kept on the server (only a hash of its id, the browser and system or the app's name for the
@@ -240,6 +267,26 @@ it changes it, and everything you set up keeps working. Three things to know:
   still work with a key).
 
 ### Fixed
+- The trailer page (where the phone plays trailers) had no tab icon: its own policy blocked it.
+- Settings, Requests: Lidarr's webhook line had no name ("not checked yet" with nothing before
+  it) and no note on where to paste the address. It now says Lidarr, Settings, Connect, +,
+  Webhook, with On Grab, On Release Import and On Upgrade.
+- The MusicBrainz and ListenBrainz cards said covers load in each person's browser. Requestarr
+  fetches them now, so the cards (and the README) say that.
+- **A beta is offered the next beta**, or the full release if that's newer (0.10.0-beta.1, then
+  0.10.0-beta.2, then 0.10.0), and System, Updates lists the betas with a **Beta** mark. A full
+  release is still only offered full releases and never lists a beta. The new update check left
+  every beta out of GitHub's list, so someone on a beta would only have heard about a full
+  release. Not in any released build.
+- **My account no longer jumps while it loads.** Its cards came in one by one, each pushing the
+  others down; now they show together once they've loaded (at most 4 seconds).
+- **A website address with a NUL in it** (like `/a%00b`) answers "Not found" instead of a server
+  error.
+- **A request body with NaN, Infinity or 1e999 in it, nested very deep, or not text at all**
+  (bytes sent as something other than JSON) gets the usual "that doesn't fit" answer (422)
+  instead of a server error, on every route that takes a body.
+- **A long odd game name** sent by another app is matched quickly: names are cut to 300
+  characters before the tags in brackets are taken off.
 - **A beta says its version the way it's tagged.** pip writes 0.10.0-beta.1 as 0.10.0b1, so a
   beta would have shown that on System and in the API, and its update check couldn't read it and
   never offered anything. Requestarr gives it back as 0.10.0-beta.1, and a beta is offered the
@@ -329,6 +376,19 @@ it changes it, and everything you set up keeps working. Three things to know:
 - Request options: once the box goes away (the title got requested, or a book's format switch
   moved), who it was for is forgotten, so a later Request with the box closed is your own. Before,
   it could still go to the person picked earlier.
+- Signing in on the phone or Apple TV while Requestarr restarted said "That address answered,
+  but it isn't Requestarr." Now a proxy's 502, 503 or 504, a timeout or no answer at all says
+  Requestarr isn't answering right now (it may be restarting); the app tries once more by itself
+  after a few seconds and offers Try again, keeping the password. "Isn't Requestarr" is only for
+  an address that answered properly with something else. The website says the same for those
+  answers instead of "Something went wrong (502)".
+- Search said **Searching** and **Requested** for movies already on the server: Radarr's search
+  answer has a movie's library id but not its file. Search now reads Radarr's and Sonarr's own
+  record for each title they have (every show, not just the first ten), so those say Available.
+  A title Radarr or Sonarr is waiting for says Searching only once it's out; before that it says
+  Not released yet, with the day when known (in search, Discover, title and person pages). A
+  movie Radarr has but isn't looking for can be requested again. A finished download clears the
+  kept search answers, so it shows at once.
 
 ### Added
 - **Where you're signed in** on My account: each browser, phone and TV signed in to your
@@ -772,61 +832,6 @@ it changes it, and everything you set up keeps working. Three things to know:
   "Listen in Bookend") and games "Open in Arcadarr", at the addresses under Settings, Connections,
   Links. The Apple TV says which app to watch in.
 
-### Changed
-- **The phone asks for alerts only when you turn them on**: it no longer asks right after
-  sign-in. Tap Turn on phone alerts on Me. A phone that already allows them is signed up again
-  after each sign-in, as before.
-- **The phone and TV apps ask for less**: no Face ID entry on the iPhone or Apple TV (nothing
-  used it), and the Android app no longer lists the storage, fingerprint, Face ID or overlay
-  rights (the photo picker needs none of them).
-- **Only what's set up shows** (website, phone and TV): movies, TV, books, comics and games whose
-  app isn't connected (Radarr, Sonarr, Bindarr, Arcadarr) are gone from Search's filters,
-  Discover's tabs and person pages, for everyone; People needs movies or TV. With nothing
-  connected, Search and Discover say so. The sign-in status (and the phone and TV sign-in) lists
-  the kinds that are set up, and a newly connected app shows at once.
-- **Title page buttons** (website and phone; the icons and cast cards on the TV too): every button has an icon. On the server shows a
-  check across the row; Get a better copy and Report a problem sit side by side, with their forms
-  opening under them; "Watch the trailer" is now Trailer, sharing a row evenly with TMDB and IMDb,
-  which show that they open a website. Cast and crew cards are all one shape: two lines for the
-  name and one for who they play. The Apple TV draws the same Ionicons as the phone
-  (`@expo/vector-icons` in `tv/`).
-- **Search as you type**, on the website, phone and Apple TV: results start at 2 letters, once
-  typing pauses (the TV waits a little longer). With no filter picked, Search looks in movies,
-  TV, books, games, comics and people at once and shows them in labelled rows, each filling in as
-  its source answers; a source that can't be reached says so in its own row. Movies, TV, Books,
-  Games, Comics and People are now filters: pick any number, before or after typing; filtering
-  what's already found doesn't search again, and All goes back to everything. A search for older
-  words is stopped when new ones are typed. To go easy on the server and its sources, each
-  source's answer is kept for 5 minutes on the server and for the session in the app, the same
-  search running twice at once asks once, a source that says "too many requests" is left to rest
-  for a minute, and one person can't run more than about 8 searches a second. Recent searches
-  keep a search of every kind as "All".
-- The health check (`/api/system/health`) also gives the version, and answers 503 when the
-  database can't be read.
-- **TMDB's notice moved to About** (My account on the website, Me, About in the phone app), with
-  TMDB's logo and its exact wording. Discover and title and people pages show TMDB's logo with a
-  small "i" that opens the notice, instead of the full sentence. About also lists the other credits,
-  the license and a link to the source code. The Apple TV app keeps the notice on its pages, in
-  TMDB's exact wording.
-- In the dark look, faint grey words and text box outlines are a little lighter, so they read at
-  WCAG AA contrast. The Delete for good button has white words on a darker red, for the same
-  reason.
-
-### Fixed
-- Signing in on the phone or Apple TV while Requestarr restarted said "That address answered,
-  but it isn't Requestarr." Now a proxy's 502, 503 or 504, a timeout or no answer at all says
-  Requestarr isn't answering right now (it may be restarting); the app tries once more by itself
-  after a few seconds and offers Try again, keeping the password. "Isn't Requestarr" is only for
-  an address that answered properly with something else. The website says the same for those
-  answers instead of "Something went wrong (502)".
-- Search said **Searching** and **Requested** for movies already on the server: Radarr's search
-  answer has a movie's library id but not its file. Search now reads Radarr's and Sonarr's own
-  record for each title they have (every show, not just the first ten), so those say Available.
-  A title Radarr or Sonarr is waiting for says Searching only once it's out; before that it says
-  Not released yet, with the day when known (in search, Discover, title and person pages). A
-  movie Radarr has but isn't looking for can be requested again. A finished download clears the
-  kept search answers, so it shows at once.
-
 ## [0.9.1] - 2026-12-30
 
 A security fix for 0.9.0. Nothing else changes, and the database stays as it is.
@@ -871,6 +876,7 @@ use, with Ombi's users and open requests copied in. That history isn't part of t
 - **App keys** so another app can ask for games for people (described in `docs/openapi.json`).
 - **Docker image** for amd64 and arm64 that runs as `PUID:PGID`, never as root.
 
-[Unreleased]: https://github.com/mrjustinstudio/requestarr/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/mrjustinstudio/requestarr/compare/v0.10.0-beta.1...HEAD
+[0.10.0-beta.1]: https://github.com/mrjustinstudio/requestarr/releases/tag/v0.10.0-beta.1
 [0.9.1]: https://github.com/mrjustinstudio/requestarr/releases/tag/v0.9.1
 [0.9.0]: https://github.com/mrjustinstudio/requestarr/releases/tag/v0.9.0

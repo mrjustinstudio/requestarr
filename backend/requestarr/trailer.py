@@ -14,14 +14,23 @@ import re
 from fastapi import FastAPI, Query
 from fastapi.responses import HTMLResponse
 
+from .inline_style import style_hash
+
 # YouTube video ids are 11 letters, digits, - and _; a little room either way.
 # Matched whole (fullmatch): "$" alone would let a newline through at the end.
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{6,20}")
 PLAYER = "https://www.youtube-nocookie.com/embed/"
 
+CSS = """
+  html, body { margin: 0; height: 100%; background: #000; color: #e4e4e7; font: 16px system-ui, sans-serif; }
+  .wrap { height: 100%; display: flex; align-items: center; justify-content: center; }
+  iframe { width: 100%; aspect-ratio: 16 / 9; max-height: 100%; border: 0; }
+"""
+
 CSP = (
-    "default-src 'none'; frame-src https://www.youtube-nocookie.com; style-src 'unsafe-inline'; "
-    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    # img-src: the tab icon (favicon.svg), which default-src 'none' blocked.
+    f"default-src 'none'; frame-src https://www.youtube-nocookie.com; style-src {style_hash(CSS)}; "
+    "img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 
 PAGE = """<!doctype html>
@@ -31,11 +40,7 @@ PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Trailer</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
-<style>
-  html, body {{ margin: 0; height: 100%; background: #000; color: #e4e4e7; font: 16px system-ui, sans-serif; }}
-  .wrap {{ height: 100%; display: flex; align-items: center; justify-content: center; }}
-  iframe {{ width: 100%; aspect-ratio: 16 / 9; max-height: 100%; border: 0; }}
-</style>
+<style>{css}</style>
 </head>
 <body>
 <div class="wrap">{body}</div>
@@ -46,7 +51,7 @@ PAGE = """<!doctype html>
 
 def page_for(video: str | None) -> tuple[str, int]:
     if not video or not VIDEO_ID.fullmatch(video):
-        return PAGE.format(body="<p>That trailer can't be found.</p>"), 404
+        return PAGE.format(css=CSS, body="<p>That trailer can't be found.</p>"), 404
     src = f"{PLAYER}{video}?autoplay=1&playsinline=1&rel=0"
     body = (
         # credentialless: the page's embedder policy (main.py) blocks a frame
@@ -54,7 +59,7 @@ def page_for(video: str | None) -> tuple[str, int]:
         f'<iframe credentialless src="{src}" title="Trailer" referrerpolicy="strict-origin-when-cross-origin" '
         'allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>'
     )
-    return PAGE.format(body=body), 200
+    return PAGE.format(css=CSS, body=body), 200
 
 
 def add_trailer_page(app: FastAPI) -> None:

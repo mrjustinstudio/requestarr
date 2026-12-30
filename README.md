@@ -142,7 +142,8 @@ already has, so for the others Requestarr asks **MusicBrainz** (`musicbrainz.org
 music database Lidarr is built on) by the artist's or album's MusicBrainz number. Nothing about
 your server or your people is sent; it's an ordinary visit with "Requestarr" and
 requestarr.app as the program's name, at most once a second, and answers are kept for up to a
-day. Covers load in each person's browser from the **Cover Art Archive** (`coverartarchive.org`). Turn MusicBrainz off under
+day. Requestarr fetches the covers from the **Cover Art Archive** (`coverartarchive.org`), so
+browsers never visit it. Turn MusicBrainz off under
 Settings, Connections, on the MusicBrainz card (it shows once Lidarr is connected): artist pages
 then list only what Lidarr's own album search finds, and an album's tracks show once Lidarr has
 it.
@@ -310,7 +311,9 @@ Posters, covers, cast photos and logos from TMDB, MusicBrainz, Bindarr's book si
 are fetched by Requestarr and shown from Requestarr, so on the website your browser never visits
 those sites and they don't see what you look at. Requestarr fetches only pictures (up to 10 MB)
 and only from the public internet, never from your own network; one it can't get shows a plain
-placeholder. The phone and TV apps still load pictures straight from those sites.
+placeholder. A picture over 250 KB is made smaller first, and TMDB posters are asked for at a
+small size, so a page of twenty posters stays light. The phone and TV apps still load pictures
+straight from those sites.
 
 Trailers play in YouTube's privacy-enhanced player. Requestarr's pages keep other sites' content
 apart from them, and the player is marked to load that way; a browser that can't load it like

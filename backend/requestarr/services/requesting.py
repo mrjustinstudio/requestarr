@@ -61,6 +61,7 @@ from . import (
     roles,
     routing,
     search_cache,
+    tmdb,
 )
 from .arr import ArrError, movie_result, series_result
 from .words import Words, english, keep, now, say, tr
@@ -1447,7 +1448,7 @@ def request_out(req: MediaRequest, names: dict[int, str] | None = None) -> dict:
         "tmdb_id": req.tmdb_id,
         "tvdb_id": req.tvdb_id,
         "imdb_id": req.imdb_id,
-        "poster": req.poster,
+        "poster": tmdb.sized_poster(req.poster),
         "seasons": req.season_list,
         # TV: episodes asked for one by one, as [{season, episodes}].
         "episodes": [{"season": s, "episodes": n} for s, n in sorted(req.episode_map.items())],

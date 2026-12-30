@@ -53,7 +53,7 @@ from ..models import (
     User,
     utcnow,
 )
-from . import config, events, problem_files
+from . import config, events, problem_files, tmdb
 from .arr import ArrError, movie_result, series_result
 from .words import Words, keep, now, say, say_n, tr
 
@@ -695,7 +695,7 @@ def problem_out(p: Problem, names: dict[int, str] | None = None) -> dict:
         "kind": p.kind,
         "title": p.title,
         "year": p.year,
-        "poster": p.poster,
+        "poster": tmdb.sized_poster(p.poster),
         "platform_name": p.platform_name,
         "author": p.author,
         "request_id": p.request_id,

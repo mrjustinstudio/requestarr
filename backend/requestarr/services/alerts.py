@@ -59,7 +59,7 @@ from ..models import (
     User,
     utcnow,
 )
-from . import events, followers, mail_providers, outgoing, personal, push, regional, webpush
+from . import events, followers, mail_providers, outgoing, personal, push, regional, tmdb, webpush
 from .words import Words, now, say, say_n, text_of, tr
 
 log = logging.getLogger(__name__)
@@ -532,7 +532,7 @@ CHANNELS = [_email_job, _push_job, _browser_job, _channels_job]
 def _image(s: dict, poster: str | None) -> str | None:
     if poster and poster.startswith("/"):
         return _full_link(s, poster)
-    return poster
+    return tmdb.sized_poster(poster)
 
 
 def notify(db: Session, users: list[User | None], note: Note, s: dict | None = None) -> None:

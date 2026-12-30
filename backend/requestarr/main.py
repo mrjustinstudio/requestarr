@@ -409,7 +409,9 @@ UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 CSP = (
     # Pictures from other sites (TMDB, MusicBrainz, Bindarr...) come through
     # Requestarr (/api/covers), so pages load pictures from here only.
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+    # Styles from Requestarr's own files only: React's style={...} is set
+    # through the page, which this allows; style="..." written in HTML isn't.
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; "
     "connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
     # Trailers play in YouTube's privacy-enhanced player, in a pop-up.
     "frame-src https://www.youtube-nocookie.com; form-action 'self'"
