@@ -76,19 +76,19 @@ function Credit({ item: raw, heard, busy, onRequest }) {
       item.state === 'available' ? (
         <Status className="h-10 w-full">{STATE_WORD.available}</Status>
       ) : (
-        <Link to={to} className="btn-card flex h-10 w-full items-center justify-center" aria-label={t('Seasons of {title}', { title: item.title })}>
+        <Link to={to} className="btn-card poster-btn flex h-10 w-full items-center justify-center" aria-label={t('Seasons of {title}', { title: item.title })}>
           {t('Seasons')}
         </Link>
       );
   } else if (item.state === 'none') {
     action = (
-      <button className="btn-card h-10 w-full" disabled={busy} aria-label={t('Request {title}', { title: item.title })} onClick={() => onRequest(item)}>
+      <button className="btn-card poster-btn h-10 w-full" disabled={busy} aria-label={t('Request {title}', { title: item.title })} onClick={() => onRequest(item)}>
         {t('Request')}
       </button>
     );
   } else if (item.joinable) {
     action = (
-      <button className="btn-card h-10 w-full" disabled={busy} aria-label={t('Notify me about {title}', { title: item.title })} onClick={() => onRequest(item)}>
+      <button className="btn-card poster-btn h-10 w-full" disabled={busy} aria-label={t('Notify me about {title}', { title: item.title })} onClick={() => onRequest(item)}>
         {t('Notify me')}
       </button>
     );
@@ -102,7 +102,7 @@ function Credit({ item: raw, heard, busy, onRequest }) {
         {item.poster ? (
           <img src={imageSrc(item.poster)} alt="" loading="lazy" className="aspect-[2/3] w-full rounded-sm object-cover" />
         ) : (
-          <div className="flex aspect-[2/3] w-full items-center justify-center rounded-sm bg-zinc-800 p-2 text-center text-xs text-zinc-500" aria-hidden="true">
+          <div className="flex aspect-[2/3] w-full items-center justify-center overflow-hidden rounded-sm bg-zinc-800 p-2 text-center text-xs wrap-anywhere text-zinc-500" aria-hidden="true">
             {item.title}
           </div>
         )}

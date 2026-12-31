@@ -34,7 +34,7 @@ function Poster({ src, title, kind, badge }) {
       {src ? (
         <img src={imageSrc(src)} alt="" loading="lazy" className="aspect-[2/3] w-full rounded-sm object-cover" />
       ) : (
-        <div className="flex aspect-[2/3] w-full items-center justify-center rounded-sm bg-zinc-800 p-2 text-center text-xs text-zinc-500" aria-hidden="true">
+        <div className="flex aspect-[2/3] w-full items-center justify-center overflow-hidden rounded-sm bg-zinc-800 p-2 text-center text-xs wrap-anywhere text-zinc-500" aria-hidden="true">
           {title}
         </div>
       )}
@@ -187,13 +187,13 @@ export default function Discover({ isAdmin }) {
 
   const action = (row, item) => {
     if (item.kind === 'music') {
-      return <MusicAction item={item} busy={busy} className="h-10 w-full"
+      return <MusicAction item={item} busy={busy} className="poster-btn h-10 w-full"
         onRequest={(album) => ask({ kind: 'music', foreign_id: album.foreign_id })} />;
     }
     if (item.state === 'available') return <Status>{STATE_WORD.available}</Status>;
     if (item.kind === 'tv') {
       return (
-        <button className="btn-card h-10 w-full" disabled={busy} aria-label={t('Pick seasons of {title}', { title: item.title })}
+        <button className="btn-card poster-btn h-10 w-full" disabled={busy} aria-label={t('Pick seasons of {title}', { title: item.title })}
           onClick={() => pick(row, item)}>
           {t('Request')}
         </button>
@@ -202,7 +202,7 @@ export default function Discover({ isAdmin }) {
     // Someone else asked for it: Notify me adds you to their request.
     if (item.state !== 'none' && item.joinable) {
       return (
-        <button className="btn-card h-10 w-full" disabled={busy} aria-label={t('Notify me about {title}', { title: item.title })}
+        <button className="btn-card poster-btn h-10 w-full" disabled={busy} aria-label={t('Notify me about {title}', { title: item.title })}
           onClick={() => (item.kind === 'book' ? pick(row, item) : ask({ kind: 'movie', tmdb_id: item.tmdb_id }))}>
           {t('Notify me')}
         </button>
@@ -212,14 +212,14 @@ export default function Discover({ isAdmin }) {
     if (item.state !== 'none') return <Status>{item.badge ? t('Requested') : STATE_WORD[item.state] || t('Requested')}</Status>;
     if (item.kind === 'book') {
       return (
-        <button className="btn-card h-10 w-full" disabled={busy} aria-label={t('Pick formats of {title}', { title: item.title })}
+        <button className="btn-card poster-btn h-10 w-full" disabled={busy} aria-label={t('Pick formats of {title}', { title: item.title })}
           onClick={() => pick(row, item)}>
           {t('Request')}
         </button>
       );
     }
     return (
-      <button className="btn-card h-10 w-full" disabled={busy} aria-label={t('Request {title}', { title: item.title })}
+      <button className="btn-card poster-btn h-10 w-full" disabled={busy} aria-label={t('Request {title}', { title: item.title })}
         onClick={() => ask({ kind: 'movie', tmdb_id: item.tmdb_id })}>
         {t('Request')}
       </button>
@@ -258,7 +258,7 @@ export default function Discover({ isAdmin }) {
         {shown && !shown.ready && <p className="text-sm text-zinc-400 @4xl:col-span-2">{notReady(kind, isAdmin)}</p>}
         {noAlbums && (
           <div className="card flex max-w-2xl flex-wrap items-center gap-3 text-sm text-zinc-400 @4xl:col-span-2">
-            <p className="min-w-0 flex-1">
+            <p className="min-w-0 flex-[1_1_16rem]">
               {shown.off
                 ? isAdmin
                   ? t('Popular albums are turned off. Turn them on under ListenBrainz on Settings > Connections.')

@@ -160,8 +160,8 @@ export function ReportProblem({ kind, title, target, tvdbId, onDone, onCancel })
       </label>
       {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
       <div className="flex flex-wrap gap-2">
-        <button className="btn h-10 flex-auto whitespace-nowrap sm:flex-none" disabled={busy || !reasons}>{t('Send report')}</button>
-        <button type="button" className="btn-quiet h-10 flex-auto whitespace-nowrap sm:flex-none" onClick={onCancel}>{t('Never mind')}</button>
+        <button className="btn min-h-10 min-w-0 flex-auto leading-tight sm:flex-none" disabled={busy || !reasons}>{t('Send report')}</button>
+        <button type="button" className="btn-quiet min-h-10 min-w-0 flex-auto leading-tight sm:flex-none" onClick={onCancel}>{t('Never mind')}</button>
       </div>
     </form>
   );

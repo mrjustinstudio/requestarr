@@ -10,7 +10,8 @@ name: Quality
 #   routes        signed out every guarded route says 401, a member every admin route 403
 #   schemathesis  odd and wrong input to every route: never a server error
 #   zap           OWASP ZAP's baseline look at the running site (headers, cookies, leaks)
-#   browser       Playwright journeys in light, dark and at phone size, each page checked with axe
+#   browser       Playwright journeys in light, dark and at phone size, each page checked with axe;
+#                 then every page at 320 to 1440 px wide in English and German, nothing past the edge
 #   lighthouse    100 for accessibility and best practices and 90 for speed, phone and desktop
 #
 # The last five use a throwaway copy started inside the job from the image
@@ -305,7 +306,8 @@ jobs:
     name: Journeys in a browser, with axe (Playwright)
     needs: image
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # The width check opens every page at four widths in two languages.
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -323,7 +325,7 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Start a throwaway copy with no admin yet
         run: bash .github/scripts/start_copy.sh --no-people
-      - name: First run, then the journeys in light, dark and at phone size
+      - name: First run, then the journeys in light, dark and at phone size, and the widths
         working-directory: frontend
         run: npx playwright test --config e2e/playwright.config.js
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -146,10 +146,12 @@ export function NotSetUp({ onSetUp, label, action, busy = false, children }) {
 export function SavedList({ rows }) {
   return (
     <div className="flex-1 rounded-sm bg-zinc-950/60">
-      <dl data-card-body className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 p-3 text-sm">
+      {/* The value keeps at least 8rem (or half a narrow card): a long label
+          (Portuguese, German) wraps first, a long German word with a hyphen. */}
+      <dl data-card-body className="grid grid-cols-[auto_minmax(min(8rem,50%),1fr)] gap-x-4 gap-y-1 p-3 text-sm">
         {rows.filter(Boolean).map(([label, value]) => (
           <Fragment key={label}>
-            <dt className="text-zinc-400">{label}</dt>
+            <dt className="hyphens-auto text-zinc-400">{label}</dt>
             <dd className="break-words">{value}</dd>
           </Fragment>
         ))}

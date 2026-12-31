@@ -39,7 +39,7 @@ function Actions({ r, onDone, onError, disabled, onMatch, onEdit }) {
 
   return (
     <div className="flex flex-col items-end gap-2 @3xl:w-full">
-      <div className="flex gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         {onMatch ? (
           <button className="btn h-10 w-36" disabled={busy || disabled} aria-label={t('Find {title}', { title: r.title })} onClick={onMatch}>{t('Find the book')}</button>
         ) : (
@@ -55,7 +55,7 @@ function Actions({ r, onDone, onError, disabled, onMatch, onEdit }) {
         </button>
       )}
       {declining && (
-        <div className="flex gap-2 @3xl:w-full">
+        <div className="flex flex-wrap justify-end gap-2 @3xl:w-full @3xl:flex-nowrap">
           <input className="field w-56 min-w-0 @3xl:w-auto @3xl:flex-1" placeholder={t("Why (they'll see this)")} aria-label={why}
             value={reason} onChange={(e) => setReason(e.target.value)} />
           <button className="btn-quiet h-10 w-36" disabled={busy || disabled || (onMatch && !reason.trim())} onClick={() => act('decline', { reason })}>{no}</button>
@@ -101,7 +101,7 @@ function ChannelRow({ r, onDone, onError, disabled }) {
   return (
     <RequestRow r={r} showUser>
       <div className="flex flex-col items-end gap-2 @3xl:w-full">
-        <div className="flex gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
           <button className="btn h-10 w-36" disabled={busy || disabled} aria-label={t('Mark {title} done', { title: r.title })}
             onClick={() => act('done')}>
             {t('Mark done')}
@@ -115,7 +115,7 @@ function ChannelRow({ r, onDone, onError, disabled }) {
           </a>
         )}
         {declining && (
-          <div className="flex gap-2 @3xl:w-full">
+          <div className="flex flex-wrap justify-end gap-2 @3xl:w-full @3xl:flex-nowrap">
             <input className="field w-56 min-w-0 @3xl:w-auto @3xl:flex-1" placeholder={t("Why (they'll see this)")}
               aria-label={t('Why decline {title}', { title: r.title })} value={reason} onChange={(e) => setReason(e.target.value)} />
             <button className="btn-quiet h-10 w-36" disabled={busy || disabled} onClick={() => act('decline', { reason })}>{t('Decline')}</button>
@@ -181,7 +181,7 @@ function BatchRow({ reqs, onDone, onError, disabled }) {
         </div>
         <div className={ROW_BUTTONS}>
           <div className="flex flex-col items-end gap-2 @3xl:w-full">
-          <div className="flex gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <button className="btn h-10 w-36" disabled={busy || disabled} aria-label={t('Approve all {n}: {label}', { n: reqs.length, label })}
               onClick={() => act('approve')}>
               {t('Approve these')}
@@ -189,7 +189,7 @@ function BatchRow({ reqs, onDone, onError, disabled }) {
             <button className="btn-quiet h-10 w-36" disabled={busy || disabled} onClick={() => setDeclining((v) => !v)}>{t('Decline these')}</button>
           </div>
           {declining && (
-            <div className="flex gap-2 @3xl:w-full">
+            <div className="flex flex-wrap justify-end gap-2 @3xl:w-full @3xl:flex-nowrap">
               <input className="field w-56 min-w-0 @3xl:w-auto @3xl:flex-1" placeholder={t("Why (they'll see this)")} aria-label={t('Why decline {title}', { title: label })}
                 value={reason} onChange={(e) => setReason(e.target.value)} />
               <button className="btn-quiet h-10 w-36" disabled={busy || disabled} onClick={() => act('decline', { reason })}>{t('Decline')}</button>

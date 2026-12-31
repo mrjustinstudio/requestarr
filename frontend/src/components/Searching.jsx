@@ -32,7 +32,7 @@ function GreyCard({ kind }) {
   if (kind === 'book') {
     return (
       <li className="card flex min-h-44 overflow-hidden p-0">
-        <div className="w-28 shrink-0 bg-zinc-700/80 sm:w-32" />
+        <div className="aspect-[2/3] w-28 shrink-0 self-start bg-zinc-700/80 sm:w-32" />
         <div className="flex min-w-0 flex-1 flex-col gap-2 p-3 sm:p-4">
           <Bar className="h-5 w-4/5" />
           <Bar className="h-4 w-1/2" />
@@ -74,7 +74,7 @@ export function SearchSays({ searching, found, words }) {
 
 export function GreyCards({ kind, count = 6 }) {
   return (
-    <ul aria-hidden="true" data-testid="searching" className="grid gap-3 motion-safe:animate-pulse @2xl:grid-cols-2 @7xl:grid-cols-3">
+    <ul aria-hidden="true" data-testid="searching" className="grid grid-cols-1 gap-3 motion-safe:animate-pulse @2xl:grid-cols-2 @7xl:grid-cols-3">
       {Array.from({ length: count }, (_, i) => <GreyCard key={i} kind={kind} />)}
     </ul>
   );

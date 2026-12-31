@@ -17,7 +17,6 @@ if (made && process.env.GITHUB_ACTIONS) console.log(`::add-mask::${process.env.E
 
 export default defineConfig({
   testDir: '.',
-  testMatch: '*.e2e.js',
   workers: 1,
   fullyParallel: false,
   retries: 0,
@@ -32,4 +31,12 @@ export default defineConfig({
     video: 'off',
     screenshot: 'only-on-failure',
   },
+  // The first run makes the admin account on a fresh copy; the journeys and
+  // the width check sign in with it, and one failing doesn't skip the other.
+  // On a copy that has people already: --project widths --no-deps.
+  projects: [
+    { name: 'first-run', testMatch: 'first-run.e2e.js' },
+    { name: 'journeys', testMatch: 'journeys.e2e.js', dependencies: ['first-run'] },
+    { name: 'widths', testMatch: 'widths.e2e.js', dependencies: ['first-run'] },
+  ],
 });

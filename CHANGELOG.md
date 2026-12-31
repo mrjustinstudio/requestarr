@@ -5,6 +5,54 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.10.0-beta.3] - 2026-12-31
+
+A beta: the image tag is `:beta` (or `:0.10.0-beta.3`); `:latest` stays on 0.9.1.
+
+**Before you update:** nothing has to be done by hand. The database doesn't change.
+
+### Added
+
+- **Phone and Apple TV apps: "server too old".** On Discover (phone) and Home (Apple TV), the apps
+  say plainly when the server runs a Requestarr older than they need (0.10.0-beta.1, the oldest
+  tried with them), with the version the server runs and how to update it (admins) or whom to
+  ask (everyone else). Nothing shows when the server is new enough or can't be reached.
+- **Phone and Apple TV apps 0.10.0** catch up with the website. Search finds manga, magazines
+  (with the card to ask for a name as typed) and podcasts; the phone asks for a YouTube channel by
+  its address or name. A movie on the server shows its subtitles and asks Bazarr for a missing,
+  wrong or out-of-sync language (each episode of a season on the server too, on the phone); My
+  requests shows each movie's and show's subtitles, and Approvals warns about a subtitles file
+  Bazarr didn't make. Discover (Home on the TV) has Popular anime for movies and TV. On the phone,
+  admins and request managers get **Request options…** under Request on a movie, show or album:
+  ask for someone else, and pick the server, quality profile and folder. The Apple TV leaves out
+  what needs typing or many picks (YouTube channels, Request options). Each part shows only once
+  the server has it, so the apps keep working with an older Requestarr. The opening screen gives
+  up waiting after 3 seconds and shows a spinner instead, and opens on sign-in, erasing nothing,
+  when the phone's safe storage can't be read. The fix for the crash on opening (an iPhone
+  without plural rules in its JavaScript engine) is in these builds.
+
+- **A width check for the website** (`frontend/e2e/widths.e2e.js`, in the browser checks). It
+  opens the sign-in page, and every main page as a member and as an admin, at 320, 390, 768 and
+  1440 px, in English and German, with the account and phone menus open and Search showing
+  made-up results of every kind (long titles, a long word, pictures, Notify me, a problem report
+  open) and Discover made-up rows on every tab. It fails if the page is wider than the screen,
+  anything runs past the screen's edge or is cut off sideways by a box around it, words run out
+  of a button or line or reach a button's border, or a cover or picture is drawn out of its
+  shape. Title pages and dialogs aren't opened. The first run (which
+  makes the made-up admin) is now its own step, so a journey that fails doesn't skip the width
+  check.
+
+### Fixed
+
+- **Nothing runs off a narrow screen.** On a phone, magazine and podcast results ran past the
+  right edge, cutting off the Request and Report buttons. Result cards now fit, and a button that
+  has no room goes under the one before it. The same is fixed on Approvals, Discover, Problems,
+  Settings and the sign-in page, for long titles and for longer languages such as German.
+- **Covers keep their shape.** With a problem report open, a podcast's cover stretched to the
+  full height of the card. Now it stays at the top, on book and series cards too.
+- **Words fit their buttons.** A label on two lines makes its button taller instead of spilling
+  out, and a word too long for its line breaks onto the next one.
+
 ## [0.10.0-beta.2] - 2026-12-31
 
 A beta: the image tag is `:beta` (or `:0.10.0-beta.2`); `:latest` stays on 0.9.1.
@@ -1012,7 +1060,8 @@ use, with Ombi's users and open requests copied in. That history isn't part of t
 - **App keys** so another app can ask for games for people (described in `docs/openapi.json`).
 - **Docker image** for amd64 and arm64 that runs as `PUID:PGID`, never as root.
 
-[Unreleased]: https://github.com/mrjustinstudio/requestarr/compare/v0.10.0-beta.2...HEAD
+[Unreleased]: https://github.com/mrjustinstudio/requestarr/compare/v0.10.0-beta.3...HEAD
+[0.10.0-beta.3]: https://github.com/mrjustinstudio/requestarr/compare/v0.10.0-beta.2...v0.10.0-beta.3
 [0.10.0-beta.2]: https://github.com/mrjustinstudio/requestarr/releases/tag/v0.10.0-beta.2
 [0.10.0-beta.1]: https://github.com/mrjustinstudio/requestarr/releases/tag/v0.10.0-beta.1
 [0.9.1]: https://github.com/mrjustinstudio/requestarr/releases/tag/v0.9.1

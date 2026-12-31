@@ -855,7 +855,7 @@ export default function SignInSection() {
       </p>
       {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
       {data && (
-        <div className="grid items-start gap-6 lg:grid-cols-2 min-[112.5rem]:grid-cols-3">
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2 min-[112.5rem]:grid-cols-3">
           <PlexCard saved={data.plex} onSaved={onSaved} />
           {SERVERS.map((s) => <ServerCard key={s.kind} server={s} saved={data[s.kind]} onSaved={onSaved} />)}
           <ProxySignInCard />

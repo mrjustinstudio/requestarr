@@ -512,7 +512,7 @@ function WhereToWatch({ watch }) {
             <dd className="flex flex-wrap gap-2">
               {watch[way].map((s) => (
                 <span key={s.id} className="flex items-center gap-1.5 rounded-sm border border-zinc-800 px-2 py-1 text-sm">
-                  {s.logo && <img src={imageSrc(s.logo)} alt="" className="h-6 w-6 rounded-sm" loading="lazy" />}
+                  {s.logo && <img src={imageSrc(s.logo)} alt="" className="h-6 w-6 rounded-sm object-contain" loading="lazy" />}
                   {s.name}
                 </span>
               ))}

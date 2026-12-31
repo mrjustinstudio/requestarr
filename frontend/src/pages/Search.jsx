@@ -120,12 +120,14 @@ function podcastLine(item) {
 // books are asked for in their picker, so only their state shows here when
 // nothing can be picked.
 function MainAction({ item, busy, onRequest }) {
+  // Padded like the buttons beside it, so on a narrow card the two share the
+  // row evenly and a long word wraps centred.
   const pill = (word) => (
-    <span className="flex h-10 min-w-0 flex-1 items-center justify-center rounded-md bg-zinc-800 text-sm font-medium text-zinc-400">
+    <span className="row-btn flex items-center justify-center rounded-md bg-zinc-800 px-3 text-center text-sm font-medium text-zinc-400">
       {word}
     </span>
   );
-  if (item.kind === 'comic') return <ComicAction item={item} busy={busy} onRequest={onRequest} className="h-10 min-w-0 flex-1" />;
+  if (item.kind === 'comic') return <ComicAction item={item} busy={busy} onRequest={onRequest} className="row-btn" />;
   if (item.kind === 'music') return <MusicAction item={item} busy={busy} onRequest={onRequest} />;
   if (item.kind === 'tv' || item.kind === 'book') {
     const parts = item.kind === 'tv' ? item.seasons : item.formats;
@@ -134,11 +136,11 @@ function MainAction({ item, busy, onRequest }) {
   }
   if (item.state === 'none') {
     if (item.provider === null) return null;
-    return <button className="btn-card h-10 min-w-0 flex-1" disabled={busy} onClick={() => onRequest(item)}>{t('Request')}</button>;
+    return <button className="btn-card row-btn" disabled={busy} onClick={() => onRequest(item)}>{t('Request')}</button>;
   }
   if (item.joinable) {
     return (
-      <button className="btn-card h-10 min-w-0 flex-1" disabled={busy} aria-label={t('Notify me about {title}', { title: item.title })}
+      <button className="btn-card row-btn" disabled={busy} aria-label={t('Notify me about {title}', { title: item.title })}
         onClick={() => onRequest(item)}>
         {t('Notify me')}
       </button>
@@ -194,9 +196,9 @@ export function SeasonPicker({ item, onRequest, busy, kindIcon = false, fourK = 
       {along ? (
         <>
           <p className="max-w-md text-xs text-zinc-400">{t(ALONG_WORDS)}</p>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {kindIcon && <KindIcon kinds={['tv']} />}
-            <button className="btn" disabled={busy} onClick={() => onRequest(item, { along: true })}>
+            <button className={`btn ${kindIcon ? 'row-btn' : ''}`} disabled={busy} onClick={() => onRequest(item, { along: true })}>
               {t('Request with Watch as you go')}
             </button>
           </div>
@@ -214,9 +216,10 @@ export function SeasonPicker({ item, onRequest, busy, kindIcon = false, fourK = 
         ))}
       </div>
       {item.seasons.some((s) => s.joinable) && <p className="text-xs text-zinc-500">{t(JOIN_HINT)}</p>}
-      <div className="flex items-center gap-2">
+      {/* On a result card (beside the TV icon) it's one of the card's row buttons. */}
+      <div className="flex flex-wrap items-center gap-2">
         {kindIcon && <KindIcon kinds={['tv']} />}
-        <button className="btn" disabled={busy || picked.length === 0} onClick={() => onRequest(item, { seasons: picked })}>
+        <button className={`btn ${kindIcon ? 'row-btn' : ''}`} disabled={busy || picked.length === 0} onClick={() => onRequest(item, { seasons: picked })}>
           {fresh.length === 0 && picked.length > 0
             ? t('Notify me')
             : fourK
@@ -265,7 +268,7 @@ function keyOf(item) {
 // A person found: photo, name and what they're known for, opening their page.
 function PersonResult({ p }) {
   return (
-    <li className="card flex gap-4">
+    <li className="card flex min-w-0 items-start gap-4">
       <Link to={`/person/${p.id}`} aria-label={t('Open {name}', { name: p.name })} className="shrink-0">
         <Poster src={p.photo} title={p.name} />
       </Link>
@@ -290,11 +293,11 @@ function ResultList({ items: found, heard, busy, reporting, setReporting, setNot
     item.request_ids ? { ...item, badge: liveCard(item, heard), play: livePlay(item, heard) } : item
   ));
   return (
-    <ul className="grid gap-3 @2xl:grid-cols-2 @7xl:grid-cols-3">
+    <ul className="grid grid-cols-1 gap-3 @2xl:grid-cols-2 @7xl:grid-cols-3">
       {items.map((item) => item.kind === 'person' ? <PersonResult key={keyOf(item)} p={item} /> : item.kind === 'book' ? (
         <BookCard key={keyOf(item)} item={item} busy={busy} onRequest={onRequest}
           actions={canReport(item) && reporting !== keyOf(item) ? (
-            <button className="btn-quiet h-10 flex-1" aria-label={t('Report a problem with {title}', { title: item.title })}
+            <button className="btn-quiet row-btn" aria-label={t('Report a problem with {title}', { title: item.title })}
               onClick={() => { setReporting(keyOf(item)); setNotice(null); }}>
               {t('Report')}
             </button>
@@ -305,7 +308,7 @@ function ResultList({ items: found, heard, busy, reporting, setReporting, setNot
               onDone={() => { setReporting(null); setNotice(t('Thanks. An admin will look at it.')); }} />
           ) : null} />
       ) : (
-        <li key={keyOf(item)} className="card flex gap-4">
+        <li key={keyOf(item)} className="card flex min-w-0 items-start gap-4">
           {titlePath(item) ? (
             <Link to={titlePath(item)} aria-label={t('Open {title}', { title: item.title })} className="shrink-0">
               <Poster src={item.poster} title={item.title} square={item.kind === 'music'} />
@@ -324,12 +327,13 @@ function ResultList({ items: found, heard, busy, reporting, setReporting, setNot
             {(item.overview || item.deck) && <p className="mt-1 line-clamp-3 text-sm text-zinc-400">{item.overview || item.deck}</p>}
             {/* A show's seasons have their own Request; the TV icon goes beside it. */}
             {item.kind === 'tv' && <SeasonPicker item={item} busy={busy} onRequest={onRequest} kindIcon />}
-            {/* The Request bar: what it is, then Request (or where it stands) and Report sharing the rest, as on book cards. */}
-            <div className="mt-3 flex items-center gap-2 empty:hidden">
+            {/* The Request bar: what it is, then Request (or where it stands) and Report sharing the rest, as on
+                book cards. On a narrow card Report goes under, so no button is squeezed past its words. */}
+            <div className="mt-3 flex flex-wrap items-center gap-2 empty:hidden">
               {!(item.kind === 'tv' && item.seasons.some(canTick)) && <KindIcon kinds={[item.kind]} />}
               <MainAction item={item} busy={busy} onRequest={onRequest} />
               {canReport(item) && reporting !== keyOf(item) && (
-                <button className="btn-quiet h-10 min-w-0 flex-1" aria-label={t('Report a problem with {title}', { title: item.title })}
+                <button className="btn-quiet row-btn" aria-label={t('Report a problem with {title}', { title: item.title })}
                   onClick={() => { setReporting(keyOf(item)); setNotice(null); }}>
                   {t('Report')}
                 </button>
@@ -504,7 +508,7 @@ export default function Search({ isAdmin = false }) {
           ))}
         </div>
         {gamesPicked && platforms && platforms.length > 0 && (
-          <select className="field w-auto" aria-label={t('Platform')} value={platform} onChange={(e) => live.setPlatform(e.target.value)}>
+          <select className="field w-auto max-w-full" aria-label={t('Platform')} value={platform} onChange={(e) => live.setPlatform(e.target.value)}>
             <option value="">{t('All platforms')}</option>
             {platforms.map((p) => <option key={p.slug} value={p.slug}>{p.name}</option>)}
           </select>

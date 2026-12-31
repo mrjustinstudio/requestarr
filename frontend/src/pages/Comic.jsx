@@ -30,10 +30,11 @@ export function ComicAction({ item, busy, onRequest, className = 'h-10 w-36', ca
         <div className="flex max-w-md flex-col gap-2 text-sm" role="group" aria-label={t('Confirm request')}>
           <span>{comicQuestion(item)}</span>
           <div className="flex flex-wrap gap-2">
-            <button className="btn h-10" disabled={busy} onClick={() => { setConfirming(false); onRequest(item); }}>
+            {/* Under a poster (card) they share its narrow width. */}
+            <button className={`btn h-10 ${card ? 'poster-btn w-full' : ''}`} disabled={busy} onClick={() => { setConfirming(false); onRequest(item); }}>
               {t('Yes, request')}
             </button>
-            <button className="btn-quiet h-10" onClick={() => setConfirming(false)}>{t('Cancel')}</button>
+            <button className={`btn-quiet h-10 ${card ? 'poster-btn w-full' : ''}`} onClick={() => setConfirming(false)}>{t('Cancel')}</button>
           </div>
         </div>
       );
@@ -58,7 +59,7 @@ export function ComicAction({ item, busy, onRequest, className = 'h-10 w-36', ca
 function Cover({ src, title }) {
   if (src) return <img src={imageSrc(src)} alt="" loading="lazy" className="aspect-[2/3] w-full rounded-sm object-cover" />;
   return (
-    <div className="flex aspect-[2/3] w-full items-center justify-center rounded-sm bg-zinc-800 p-2 text-center text-xs text-zinc-500" aria-hidden="true">
+    <div className="flex aspect-[2/3] w-full items-center justify-center overflow-hidden rounded-sm bg-zinc-800 p-2 text-center text-xs wrap-anywhere text-zinc-500" aria-hidden="true">
       {title}
     </div>
   );
@@ -74,7 +75,7 @@ function IssueCard({ issue, busy, onRequest, inRun }) {
       </Link>
       <div className="h-4 truncate text-xs leading-4 text-zinc-500">{coverDate(issue.cover_date) || ''}</div>
       <div className="mt-auto">
-        <ComicAction item={issue} busy={busy} onRequest={onRequest} className="h-10 w-full" card />
+        <ComicAction item={issue} busy={busy} onRequest={onRequest} className="poster-btn h-10 w-full" card />
       </div>
     </li>
   );
@@ -91,7 +92,7 @@ function RunCard({ run, busy, onRequest }) {
       <div className="h-4 truncate text-xs leading-4 text-zinc-500">{[run.year, run.publisher].filter(Boolean).join(' · ')}</div>
       <div className="h-4 truncate text-xs leading-4 text-zinc-500" title={did}>{did}</div>
       <div className="mt-auto">
-        <ComicAction item={run} busy={busy} onRequest={onRequest} className="h-10 w-full" card />
+        <ComicAction item={run} busy={busy} onRequest={onRequest} className="poster-btn h-10 w-full" card />
       </div>
     </li>
   );

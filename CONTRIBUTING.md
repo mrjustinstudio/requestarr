@@ -52,8 +52,8 @@ npm run build
 
 Deeper checks (`.github/workflows/quality.yml`) run after a merge and each week: gitleaks,
 Semgrep, Trivy, who each route answers, Schemathesis, OWASP ZAP, the browser journeys with axe
-(`frontend/e2e/`) and Lighthouse. To run the journeys yourself, start a new copy with an empty
-data folder (they make its first admin), then:
+and the width check (`frontend/e2e/`), and Lighthouse. To run the journeys yourself, start a new
+copy with an empty data folder (they make its first admin), then:
 
 ```sh
 cd frontend
@@ -61,6 +61,26 @@ npm install --no-save @playwright/test@1.66.1 @axe-core/playwright@4.14.1
 npx playwright install chromium
 REQUESTARR_URL=http://127.0.0.1:7979 npx playwright test --config e2e/playwright.config.js
 ```
+
+The width check (`e2e/widths.e2e.js`, the `widths` project) and the journeys both run after
+`first-run`, which makes the admin account. The width check opens the sign-in page, and the main
+pages as a member and as an admin, at 320, 390, 768 and 1440 px, in English and German, with the
+menus open, Search showing made-up results of every kind and Discover made-up rows on every tab.
+It fails if anything runs past the screen's edge or is cut off sideways by a box around it, words
+run out of a button or line (or reach a button's border), or a cover is drawn out of its shape. Text ending in "…" and rows made to scroll sideways are fine. It
+makes its own member for each test and removes it after, keeps no searches, and puts each
+person's language back. Title pages and dialogs aren't opened. On a copy that already has people
+(made-up titles, say), run it alone:
+
+```sh
+REQUESTARR_URL=http://127.0.0.1:7979 E2E_USER=<admin> E2E_PASS=<password> \
+  npx playwright test --config e2e/playwright.config.js --project widths --no-deps
+```
+
+Add `E2E_WIDTH_SEARCH=<word>` to search the copy's own titles instead of the made-up results,
+`E2E_WIDTH_PATHS=/title/movie/1,...` to add title pages, `E2E_LANGUAGES=en,de,es,fr,pt-BR` for
+more languages, and `E2E_MEMBER`/`E2E_MEMBER_PASS` to use an existing member. Fonts differ between
+systems (the workflow runs on Linux), so trust its run over one on your own computer.
 
 - Changed a colour? Check it in both looks (My account, Appearance). The light look swaps the
   palette in `frontend/src/index.css`; words need 4.5:1 contrast against what's behind them.

@@ -78,7 +78,7 @@ export default function Login({ onDone, media = [], problem = null }) {
         <div role="radiogroup" aria-label={t('Sign in with')} className="flex flex-wrap gap-1 rounded-lg border border-zinc-700 p-1">
           {[{ kind: 'requestarr', name: 'Requestarr' }, ...servers].map((m) => (
             <button key={m.kind} type="button" role="radio" aria-checked={using === m.kind}
-              className={`flex-1 rounded-md px-3 py-1.5 text-sm ${
+              className={`flex-auto whitespace-nowrap rounded-md px-3 py-1.5 text-sm ${
                 using === m.kind ? 'bg-zinc-700 text-zinc-100' : 'text-zinc-400 hover:text-zinc-100'
               }`}
               onClick={() => {

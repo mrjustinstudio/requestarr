@@ -133,6 +133,32 @@
   [role='button']:not(:disabled) {
     cursor: pointer;
   }
+  /* A word too long for its line (a web address, a title or name typed as
+   * one word) breaks onto the next line instead of running out of its box.
+   * Not in a button: its words stay whole, so a button too narrow for its
+   * word shows up in the width check instead of splitting. Text cut short on
+   * purpose (truncate) still ends in "…". */
+  body {
+    overflow-wrap: break-word;
+  }
+  button,
+  [role='button'],
+  [role='radio'],
+  [role='tab'],
+  .btn,
+  .btn-quiet,
+  .btn-danger,
+  .btn-card {
+    overflow-wrap: normal;
+  }
+  /* A form's group of choices fits a narrow card: a fieldset (and its
+   * heading) is otherwise never narrower than its longest word. */
+  fieldset {
+    min-inline-size: 0;
+  }
+  legend {
+    max-inline-size: 100%;
+  }
 }
 
 /* Phones: a quick double tap doesn't zoom the page. Pinch-zoom still
@@ -255,6 +281,41 @@
   .btn-card {
     @apply rounded-md border border-amber-500/70 bg-zinc-900 px-4 py-2 font-medium text-amber-300 hover:border-amber-400 hover:bg-fill hover:text-black disabled:opacity-50 disabled:hover:border-amber-500/70 disabled:hover:bg-zinc-900 disabled:hover:text-amber-300;
   }
+  /* A button (or what's true, in its place) in a result card's bottom row:
+   * it starts at 6rem and grows to share the row, but is never narrower than
+   * its longest word, so on a narrow card it goes under its neighbour
+   * instead of squeezing. A label on two lines ("Demander le livre
+   * numérique") makes it taller. 40 px high, 44 px on a phone or touch
+   * screen; smaller words on a phone. */
+  .row-btn {
+    flex: 1 1 6rem;
+    min-height: 2.5rem;
+    line-height: 1.25;
+  }
+  @media (max-width: 767px), (pointer: coarse) {
+    .row-btn {
+      min-height: 44px;
+    }
+  }
+  @media (max-width: 639px) {
+    .row-btn:is(.btn, .btn-card) {
+      padding-inline: 0.75rem;
+      font-size: 0.875rem;
+    }
+  }
+  /* A button under a poster (Discover, a person's films, a run's issues, an
+   * author's books, an artist's albums): a phone's poster is 84-96 px wide,
+   * so smaller words and padding, and a long word ("Benachrichtige") breaks
+   * with a hyphen where the browser has the language's rules, and anywhere
+   * as a last resort where it doesn't. */
+  .poster-btn {
+    padding-inline: 0.5rem;
+    font-size: 0.875rem;
+    line-height: 1.25;
+    text-align: center;
+    hyphens: auto;
+    overflow-wrap: anywhere;
+  }
 
   /* Posters grow with the room their row or grid has: 100cqw is the width
    * of the .posters box around it (components/Posters.jsx), so a folded
@@ -336,6 +397,15 @@
     font-weight: 600;
     line-height: 1.2;
   }
+  /* Over a poster: one line; a label too long for the pill (on a narrow
+   * poster, in German) ends in "…" rather than running out of it. Elsewhere
+   * it wraps. */
+  .status-badge-over .status-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .status-badge svg {
     width: 13px;
     height: 13px;
@@ -384,4 +454,25 @@
     opacity: 0.25;
     transform: scale(0.7);
   }
+}
+
+/* A button never spills its words: where a page sets it 40 px high (h-10),
+ * that's its smallest height, and a label on two lines (German "Als erledigt
+ * markieren" in a w-36 button) makes it taller. Outside the layers, so it wins
+ * over the h-10 utility; still 44 px on a phone or touch screen. */
+:is(.btn, .btn-quiet, .btn-danger, .btn-card).h-10 {
+  height: auto;
+  min-height: 2.5rem;
+  line-height: 1.25;
+}
+@media (max-width: 767px), (pointer: coarse) {
+  :is(.btn, .btn-quiet, .btn-danger, .btn-card).h-10 {
+    min-height: 44px;
+  }
+}
+/* A result card's row button is never narrower than its longest word (the
+ * phone's 44 px touch-size floor above would otherwise let it squeeze), so on
+ * a narrow card it goes under instead. */
+.row-btn {
+  min-width: min-content;
 }

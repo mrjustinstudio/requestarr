@@ -105,9 +105,9 @@ export function BetterCopy({ kind, title, tmdbId, tvdbId, onDone, onCancel }) {
           <fieldset>
             <legend className="text-sm text-zinc-300">{t('Episodes')}</legend>
             <p className="text-xs text-zinc-500">{t('Tick the bad ones, or none for the whole season.')}</p>
-            <div className="mt-1 grid max-h-64 gap-1 overflow-y-auto sm:grid-cols-2">
+            <div className="mt-1 grid max-h-64 grid-cols-1 gap-1 overflow-y-auto sm:grid-cols-2">
               {episodes.map((ep) => (
-                <label key={ep.episode} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-md px-2 text-sm hover:bg-zinc-800">
+                <label key={ep.episode} className="flex min-h-11 min-w-0 cursor-pointer items-center gap-3 rounded-md px-2 text-sm hover:bg-zinc-800">
                   <input type="checkbox" checked={picked.includes(ep.episode)} onChange={() => tick(ep.episode)}
                     className="size-4 shrink-0 accent-amber-400" />
                   <span className="min-w-0 truncate">{ep.episode}. {ep.title || t('Episode {n}', { n: ep.episode })}</span>

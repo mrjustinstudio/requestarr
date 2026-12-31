@@ -95,9 +95,9 @@ export default function EditRequest({ r, onDone, onCancel }) {
       {choices?.episodes && choices.episodes.map((s) => (
         <fieldset key={s.season}>
           <legend className="mb-1 text-zinc-300">{t('Season {season} episodes', { season: s.season })}</legend>
-          <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2">
             {s.episodes.map((e) => (
-              <label key={e.episode} className="flex items-center gap-2">
+              <label key={e.episode} className="flex min-w-0 items-center gap-2">
                 <input type="checkbox" checked={(episodes[s.season] || []).includes(e.episode)} disabled={!e.free}
                   onChange={tickEpisode(s.season, e.episode)} />
                 <span className="truncate">{e.episode}. {e.title || t('Episode {n}', { n: e.episode })}</span>

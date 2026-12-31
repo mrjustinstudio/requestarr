@@ -74,7 +74,7 @@ function AlbumCard({ album, busy, onRequest, selecting, checked, onToggle }) {
       </Link>
       <div className="h-4 truncate text-xs leading-4 text-zinc-500">{line}</div>
       <div className="mt-auto">
-        <MusicAction item={album} busy={busy} onRequest={onRequest} className="h-10 w-full" />
+        <MusicAction item={album} busy={busy} onRequest={onRequest} className="poster-btn h-10 w-full" />
       </div>
     </li>
   );

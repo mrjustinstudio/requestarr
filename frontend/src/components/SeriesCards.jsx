@@ -22,7 +22,7 @@ function SeriesCard({ series, limit, busy, onRequest }) {
   const path = seriesPath(series.id, choice);
   return (
     <li aria-label={t('{name} series', { name: series.name })} className="card flex min-h-44 overflow-hidden border-amber-500/40 p-0">
-      <Link to={path} tabIndex={-1} aria-hidden="true" className="relative w-28 shrink-0 bg-zinc-800 sm:w-32">
+      <Link to={path} tabIndex={-1} aria-hidden="true" className="relative aspect-[2/3] w-28 shrink-0 self-start bg-zinc-800 sm:w-32">
         {cover && <img src={imageSrc(cover)} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />}
       </Link>
       <div className="flex min-w-0 flex-1 flex-col gap-1 p-3 sm:p-4">
@@ -44,8 +44,8 @@ function SeriesCard({ series, limit, busy, onRequest }) {
               <ul className="max-h-56 space-y-1 overflow-y-auto text-sm text-zinc-300">
                 {todo.map((b) => <li key={bookKey(b)}><span className="text-zinc-500">{placeLine(b)}</span> {b.title}</li>)}
               </ul>
-              <div className="flex gap-2">
-                <button className="btn h-10 flex-auto whitespace-nowrap px-2" disabled={busy} onClick={() => { setAsking(false); onRequest(todo, formats, series); }}>
+              <div className="flex flex-wrap gap-2">
+                <button className="btn min-h-10 min-w-0 flex-auto px-2 leading-tight" disabled={busy} onClick={() => { setAsking(false); onRequest(todo, formats, series); }}>
                   {t('Yes, request {n}', { n: todo.length })}
                 </button>
                 <button className="btn-quiet h-10 flex-auto" onClick={() => setAsking(false)}>{t('Cancel')}</button>
@@ -79,10 +79,10 @@ export function SeriesCards({ looking, found, limit, busy, onRequest }) {
   return (
     <section aria-label={t('Series')} className="mb-4">
       {looking && <p role="status" className="mb-3 flex items-center gap-2 text-sm text-zinc-300"><Spinner />{t('Looking for series…')}</p>}
-      <ul className={`grid gap-3 @2xl:grid-cols-2 @7xl:grid-cols-3 ${looking ? 'motion-safe:animate-pulse' : ''}`}>
+      <ul className={`grid grid-cols-1 gap-3 @2xl:grid-cols-2 @7xl:grid-cols-3 ${looking ? 'motion-safe:animate-pulse' : ''}`}>
         {looking ? (
           <li aria-hidden="true" data-testid="looking-for-series" className="card flex min-h-44 overflow-hidden p-0">
-            <div className="w-28 shrink-0 bg-zinc-700/80 sm:w-32" />
+            <div className="aspect-[2/3] w-28 shrink-0 self-start bg-zinc-700/80 sm:w-32" />
             <div className="flex min-w-0 flex-1 flex-col gap-2 p-3 sm:p-4">
               {['h-4 w-1/4', 'h-5 w-3/5', 'h-4 w-4/5', 'mt-auto h-8 w-full', 'h-10 w-full'].map((c) => (
                 <div key={c} className={`rounded-sm bg-zinc-700/80 ${c}`} />

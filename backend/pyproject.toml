@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "requestarr"
-version = "0.10.0-beta.2"
+version = "0.10.0-beta.3"
 description = "Request movies, TV, books and games for your media server, and hear when they're ready"
 license = { text = "GPL-3.0-or-later" }
 classifiers = [

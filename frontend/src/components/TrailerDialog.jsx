@@ -39,7 +39,7 @@ export default function TrailerDialog({ title, url, onClose }) {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="min-w-0 flex-1 truncate text-lg font-semibold text-zinc-100">{title}</h2>
+          <h2 className="min-w-0 flex-[1_1_12rem] truncate text-lg font-semibold text-zinc-100">{title}</h2>
           <a className="btn-quiet inline-flex h-11 items-center" href={url} target="_blank" rel="noreferrer">
             {t('Play on YouTube')}
           </a>

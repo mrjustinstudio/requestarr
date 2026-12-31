@@ -52,9 +52,9 @@ function Picks({ legend, items, chosen, onChange }) {
   return (
     <fieldset className="text-sm">
       <legend className="mb-1 text-zinc-400">{legend}</legend>
-      <div className="grid max-h-40 gap-1 overflow-auto rounded-md border border-zinc-800 p-2 sm:grid-cols-2">
+      <div className="grid max-h-40 grid-cols-1 gap-1 overflow-auto rounded-md border border-zinc-800 p-2 sm:grid-cols-2">
         {items.map((it) => (
-          <label key={it.id} className="flex items-center gap-2">
+          <label key={it.id} className="flex min-w-0 items-center gap-2">
             <input type="checkbox" checked={chosen.includes(it.id)} onChange={() => onChange(toggle(chosen, it.id))} />
             <span className="truncate">{it.name}</span>
           </label>
@@ -374,7 +374,8 @@ export default function RoutingCard({ serversKey }) {
                     onCancel={() => setEditing(null)} onRemove={(report) => remove(r, report)} />
                 )}
                 <div className="flex flex-wrap items-start gap-3">
-                    <div className="min-w-0 flex-1">
+                    {/* Starts at 16rem, so on a phone the buttons go under instead of squeezing it. */}
+                    <div className="min-w-0 flex-[1_1_16rem]">
                       <p className="font-medium">
                         {i + 1}. {r.name}
                         {!r.on && <span className="ml-2 rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-zinc-300">{t('Off')}</span>}

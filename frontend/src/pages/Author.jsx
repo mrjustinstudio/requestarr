@@ -35,7 +35,7 @@ function Cover({ book }) {
   return book.poster ? (
     <img src={imageSrc(book.poster)} alt="" loading="lazy" className="aspect-[2/3] w-full rounded-sm object-cover" />
   ) : (
-    <div className="flex aspect-[2/3] w-full items-center justify-center rounded-sm bg-zinc-800 p-2 text-center text-xs text-zinc-500" aria-hidden="true">
+    <div className="flex aspect-[2/3] w-full items-center justify-center overflow-hidden rounded-sm bg-zinc-800 p-2 text-center text-xs wrap-anywhere text-zinc-500" aria-hidden="true">
       {book.title}
     </div>
   );
@@ -82,7 +82,7 @@ export function BookCard({ book, formats, busy, onRequest, inSeries, selecting, 
       </Link>
       <div className="h-4 truncate text-xs leading-4 text-zinc-500">{line || ''}</div>
       <div className="mt-auto">
-        <BookAction book={book} formats={formats} busy={busy} onRequest={onRequest} className="h-10 w-full" card />
+        <BookAction book={book} formats={formats} busy={busy} onRequest={onRequest} className="poster-btn h-10 w-full" card />
       </div>
     </li>
   );

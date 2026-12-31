@@ -45,14 +45,14 @@ export default function StatusBadge({ kind, badge, over = false, className = '' 
   const look = badge && badgeLook(kind, badge.stage, badge.on);
   if (!look) return null;
   return (
-    <span className={`status-badge ${over ? 'status-badge-over' : ''} ${className}`}
+    <span className={`status-badge ${over ? 'status-badge-over' : ''} ${className}`} title={look.label}
       style={{ background: look.bg, color: look.fg, ...(look.border ? { border: `1.5px solid ${look.border}` } : {}) }}>
       {look.dot ? (
         <span className="status-dot" aria-hidden="true" />
       ) : (
         <BadgeIcon name={look.icon} />
       )}
-      {look.label}
+      <span className="status-label">{look.label}</span>
     </span>
   );
 }

@@ -90,7 +90,7 @@ export function BookRequest({ item, busy, onRequest, after = null, short = false
   let main = null;
   if (open) {
     main = (
-      <button className="btn h-10 flex-1" disabled={busy}
+      <button className="btn row-btn" disabled={busy}
         aria-label={notify ? t('Notify me about {title}', { title: item.title }) : t('Request {title}', { title: item.title })}
         onClick={() => onRequest(item, { formats: formatsFor(choice) })}>
         {short && !notify ? t('Request') : word}
@@ -98,7 +98,7 @@ export function BookRequest({ item, busy, onRequest, after = null, short = false
     );
   } else if (STATE_LABEL[item.state]) {
     main = (
-      <span className="flex h-10 flex-1 items-center justify-center rounded-md bg-zinc-800 text-sm font-medium text-zinc-400">
+      <span className="row-btn flex items-center justify-center rounded-md bg-zinc-800 px-3 text-center text-sm font-medium text-zinc-400">
         {STATE_LABEL[item.state]}
       </span>
     );
@@ -108,7 +108,7 @@ export function BookRequest({ item, busy, onRequest, after = null, short = false
       {open && <FormatSwitch item={item} value={choice} onChange={setChoice} disabled={busy} />}
       {open && item.formats.some((f) => f.joinable) && <p className="text-xs text-zinc-500">{t(JOIN_HINT)}</p>}
       {(main || after || kindIcon) && (
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {kindIcon && <KindIcon kinds={bookKinds(item, choice)} />}
           {main}
           {after}
@@ -196,7 +196,7 @@ export function BookPreview({ item, busy, onClose, onRequest }) {
   );
 }
 
-// A book in search: the cover down the whole left side, then the title and
+// A book in search: the cover at the top left, keeping its shape, then the title and
 // an "i" for the preview, the authors, the year and series with what's here
 // already, the Ebook / Audiobook / Both switch and Request. ``actions`` go
 // beside Request; ``below`` goes under it (a report form).
@@ -206,11 +206,11 @@ export function BookCard({ item, busy, onRequest, actions = null, below = null }
   return (
     <li className="card flex min-h-44 overflow-hidden p-0">
       {path ? (
-        <Link to={path} aria-label={t('Open {title}', { title: item.title })} className="flex shrink-0">
-          <Cover src={item.poster} className="w-28 sm:w-32" />
+        <Link to={path} aria-label={t('Open {title}', { title: item.title })} className="flex shrink-0 self-start">
+          <Cover src={item.poster} className="aspect-[2/3] w-28 sm:w-32" />
         </Link>
       ) : (
-        <Cover src={item.poster} className="w-28 sm:w-32" />
+        <Cover src={item.poster} className="aspect-[2/3] w-28 self-start sm:w-32" />
       )}
       <div className="flex min-w-0 flex-1 flex-col gap-1 p-3 sm:p-4">
         <div className="flex items-start gap-2">

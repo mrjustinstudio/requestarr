@@ -6,7 +6,7 @@ import { t } from '../i18n.js';
 // An album's button, or where it stands: Request (none of it here, or only
 // some of its tracks), Notify me (someone else asked), or what's true. An
 // artist's card opens their page instead.
-export default function MusicAction({ item, busy, onRequest, className = 'h-10 min-w-0 flex-1', card = true }) {
+export default function MusicAction({ item, busy, onRequest, className = 'row-btn', card = true }) {
   const look = card ? 'btn-card' : 'btn';
   const said = (word) => (
     <span className={`flex items-center justify-center rounded-md bg-zinc-800 px-2 text-center text-sm font-medium text-zinc-400 ${className}`}>

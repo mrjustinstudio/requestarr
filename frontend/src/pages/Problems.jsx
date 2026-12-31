@@ -146,7 +146,7 @@ function Releases({ p, files, onFixed }) {
         <ul aria-label={t('Copies of {title}', { title: p.title })} className="max-h-[32rem] divide-y divide-zinc-800 overflow-y-auto rounded-md border border-zinc-800">
           {rows.map((r) => (
             <li key={r.guid} className="flex flex-wrap items-center gap-2 p-2">
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-[1_1_12rem]">
                 <p className="break-words text-sm">{r.title}</p>
                 <p className="text-xs text-zinc-400">{releaseLine(r)}{r.full_season ? ` · ${t('Whole season')}` : ''}{r.discography ? ` · ${t('Whole discography')}` : ''}</p>
                 {r.rejected && r.rejections.length > 0 && (
@@ -321,7 +321,7 @@ export default function Problems({ me }) {
         <ul>
           {rows && rows.map((p) => (
             <li key={p.id} className="flex flex-wrap items-start gap-3 border-t border-zinc-800 py-3 first:border-t-0">
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-[1_1_16rem]">
                 <div className="font-medium">
                   {p.author ? t('{title} by {author}', { title: p.title, author: p.author }) : p.title}
                   {p.year && ` (${p.year})`}
