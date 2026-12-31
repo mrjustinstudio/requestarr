@@ -41,6 +41,7 @@ from .models import (
     WebPushSub,
     utcnow,
 )
+from .saving import first_setting
 
 log = logging.getLogger(__name__)
 
@@ -72,11 +73,9 @@ class TokenData:
 def _secret(db: Session) -> bytes:
     row = db.get(Setting, SECRET_KEY)
     if row is None or not row.value:
-        value = secrets.token_hex(32)
-        if row is None:
-            db.add(Setting(key=SECRET_KEY, value=value))
-        else:
-            row.value = value
+        # Two first asks at once agree on one secret (saving.first_setting),
+        # so a sign-in made by either one stays good.
+        value = first_setting(db, SECRET_KEY, lambda: secrets.token_hex(32))
         db.commit()
         return value.encode()
     return row.value.encode()

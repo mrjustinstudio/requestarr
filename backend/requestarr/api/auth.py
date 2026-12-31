@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from pydantic import BaseModel, Field
@@ -140,12 +141,23 @@ def _code_needed(request: Request) -> bool:
     return not (settings.allow_remote_setup or from_home(request, first_admin=True))
 
 
+# Two setups at once (a double click) take turns: the second finds the first
+# admin and hears setup is done, instead of making a second admin or
+# clashing on the name. One process, so a lock in memory is enough.
+_SETTING_UP = threading.Lock()
+
+
 @router.post("/setup")
 def setup(body: FirstAdmin, request: Request, response: Response, db: Session = Depends(get_session)) -> dict:
     """Create the first admin. Only works while there are no profiles: from
     the home network, or from anywhere with the setup code Requestarr writes
     to its log (or with REQUESTARR_ALLOW_REMOTE_SETUP on). Wrong codes count
     like wrong passwords."""
+    with _SETTING_UP:
+        return _setup(body, request, response, db)
+
+
+def _setup(body: FirstAdmin, request: Request, response: Response, db: Session) -> dict:
     if _user_count(db):
         raise HTTPException(status_code=409, detail=tr("Setup is already done. Please sign in."))
     _locked(request)

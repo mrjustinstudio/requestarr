@@ -14,10 +14,11 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from ..models import OPEN_STATUSES, MediaRequest, RequestFollower, User
+from ..saving import add_once
 from . import library, progress
 
 log = logging.getLogger(__name__)
@@ -66,14 +67,9 @@ def join(db: Session, user: User, reqs: list[MediaRequest]) -> MediaRequest:
     for req in reqs:
         if req.user_id == user.id:
             continue
-        if db.scalar(
-            select(RequestFollower.id).where(
-                RequestFollower.request_id == req.id, RequestFollower.user_id == user.id
-            )
-        ):
-            continue
-        db.add(RequestFollower(request_id=req.id, user_id=user.id))
-        joined.append(req)
+        # Already following (or joining this moment, from a second click) adds nothing.
+        if add_once(db, RequestFollower, request_id=req.id, user_id=user.id):
+            joined.append(req)
     if not joined:
         raise AlreadyYours()
     db.commit()
@@ -91,14 +87,15 @@ def join_quietly(db: Session, user: User, reqs: list[MediaRequest]) -> None:
 
 
 def leave(db: Session, user: User, req: MediaRequest) -> bool:
-    row = db.scalar(
-        select(RequestFollower).where(
+    # A delete that finds nothing is fine, so two clicks at once can't clash.
+    gone = db.execute(
+        delete(RequestFollower).where(
             RequestFollower.request_id == req.id, RequestFollower.user_id == user.id
         )
     )
-    if row is None:
+    if not gone.rowcount:
+        db.rollback()
         return False
-    db.delete(row)
     db.commit()
     log.info("Request %s: user %s stopped following it", req.id, user.id)
     return True

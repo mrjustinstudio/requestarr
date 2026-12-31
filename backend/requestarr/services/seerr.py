@@ -36,6 +36,7 @@ from sqlalchemy.orm import Session
 
 from ..db import SessionLocal
 from ..models import MEDIA_EMBY, MEDIA_JELLYFIN, MEDIA_PLEX, MediaLink, Setting
+from ..saving import put_setting
 from . import config, ombi
 from .ombi import Job, OmbiError, Progress, Report
 from .words import Words, say
@@ -89,11 +90,7 @@ def public_settings(db: Session) -> dict:
 
 def save_settings(db: Session, url: str | None, api_key: str | None) -> None:
     for name, value in (("url", url), ("api_key", api_key)):
-        row = db.get(Setting, f"seerr_{name}")
-        if row is None:
-            db.add(Setting(key=f"seerr_{name}", value=value or ""))
-        else:
-            row.value = value or ""
+        put_setting(db, f"seerr_{name}", value or "")
     db.commit()
 
 

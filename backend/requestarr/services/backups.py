@@ -42,6 +42,7 @@ from sqlalchemy.orm import Session
 from .. import __version__, migrations
 from ..config import settings
 from ..models import Setting
+from ..saving import put_setting
 from .words import tr
 
 log = logging.getLogger(__name__)
@@ -107,11 +108,7 @@ def get_settings(db: Session) -> dict:
 
 def save_settings(db: Session, daily: bool, keep: int) -> dict:
     for key, value in ((_DAILY_KEY, "1" if daily else "0"), (_KEEP_KEY, str(max(1, min(keep, KEEP_MAX))))):
-        row = db.get(Setting, key)
-        if row is None:
-            db.add(Setting(key=key, value=value))
-        else:
-            row.value = value
+        put_setting(db, key, value)
     db.commit()
     return get_settings(db)
 
@@ -456,11 +453,7 @@ def _keep_sign_ins(live: dict) -> None:
     with SessionLocal() as db:
         db.execute(sql_delete(SignIn))
         if live["secret"]:
-            row = db.get(Setting, SECRET_KEY)
-            if row is None:
-                db.add(Setting(key=SECRET_KEY, value=live["secret"]))
-            else:
-                row.value = live["secret"]
+            put_setting(db, SECRET_KEY, live["secret"])
         there = {u.id: (u.username_key, u.session_epoch) for u in db.scalars(select(User))}
         kept = {uid for uid, same in live["people"].items() if there.get(uid) == same}
         for r in live["rows"]:

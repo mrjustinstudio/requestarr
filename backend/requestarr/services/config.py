@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import KIND_MOVIE, KIND_MUSIC, KIND_TV, ArrServer, MediaRequest, Setting
+from ..saving import put_setting
 from .arr import Arcadarr, ArrError, Bindarr, Lidarr, Radarr, Sonarr
 from .words import say, tr
 
@@ -266,12 +267,7 @@ def save_config(db: Session, service: str, values: dict) -> None:
             continue
         if field == "api_key" and not value:
             continue
-        text = "" if value is None else str(value)
-        row = db.get(Setting, _key(service, field))
-        if row is None:
-            db.add(Setting(key=_key(service, field), value=text))
-        else:
-            row.value = text
+        put_setting(db, _key(service, field), "" if value is None else str(value))
     db.commit()
 
 

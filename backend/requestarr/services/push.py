@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import SessionLocal
 from ..models import PushDevice, User, utcnow
+from ..saving import add_once
 from . import config
 from .words import Words, now, say
 
@@ -59,9 +60,10 @@ def register(
 ) -> None:
     device = db.scalar(select(PushDevice).where(PushDevice.token == token))
     if device is None:
-        device = PushDevice(token=token)
-        db.add(device)
-    elif device.user_id != user.id:
+        # The same phone signing up twice at once makes one row (saving.add_once).
+        add_once(db, PushDevice, token=token, user_id=user.id)
+        device = db.scalar(select(PushDevice).where(PushDevice.token == token))
+    if device.user_id != user.id:
         log.info("A phone moved from user %s to user %s", device.user_id, user.id)
     device.user_id = user.id
     device.platform = platform if platform in PLATFORMS else None

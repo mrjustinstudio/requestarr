@@ -16,6 +16,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from ..models import Setting
+from ..saving import put_setting
 from .anime import KEYWORD as ANIME_KEYWORD
 from .words import Words, now, say
 
@@ -55,14 +56,7 @@ def get_key(db: Session) -> str | None:
 
 
 def set_key(db: Session, key: str | None) -> None:
-    row = db.get(Setting, KEY_SETTING)
-    if not key:
-        if row is not None:
-            db.delete(row)
-    elif row is None:
-        db.add(Setting(key=KEY_SETTING, value=key))
-    else:
-        row.value = key
+    put_setting(db, KEY_SETTING, key or None)
     db.commit()
 
 

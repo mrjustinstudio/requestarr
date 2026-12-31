@@ -58,6 +58,7 @@ from ..models import (
     User,
     utcnow,
 )
+from ..saving import put_setting
 from . import alerts, config, tmdb
 from .arr import ArrError
 from .words import Words, keep, now, say, say_n, text_of, tr
@@ -232,11 +233,7 @@ def public_settings(db: Session) -> dict:
 
 def save_settings(db: Session, url: str | None, api_key: str | None) -> None:
     for name, value in (("url", url), ("api_key", api_key)):
-        row = db.get(Setting, f"ombi_{name}")
-        if row is None:
-            db.add(Setting(key=f"ombi_{name}", value=value or ""))
-        else:
-            row.value = value or ""
+        put_setting(db, f"ombi_{name}", value or "")
     db.commit()
 
 
@@ -255,12 +252,7 @@ def get_matches(db: Session, setting: str = MATCHES_SETTING) -> dict[str, int]:
 
 
 def save_matches(db: Session, matches: dict[str, int], setting: str = MATCHES_SETTING) -> None:
-    row = db.get(Setting, setting)
-    value = json.dumps(matches, sort_keys=True)
-    if row is None:
-        db.add(Setting(key=setting, value=value))
-    else:
-        row.value = value
+    put_setting(db, setting, json.dumps(matches, sort_keys=True))
     db.commit()
 
 

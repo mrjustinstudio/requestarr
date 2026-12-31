@@ -17,9 +17,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import __version__, auth, logbuffer, runas, sessions
+from . import __version__, auth, logbuffer, runas, saving, sessions
 from .api import account as account_api
 from .api import alerts as alerts_api
 from .api import apps as apps_api
@@ -221,6 +222,41 @@ async def lifespan(app: FastAPI):
 MAX_BODY = 1024 * 1024
 
 
+def _route_of(request: Request) -> str:
+    """The route as written (/api/requests/{request_id}), not the address
+    asked, which can carry a token. FastAPI keeps an included router's
+    routes without its prefix (/api): that comes from the address, as many
+    parts as the address has before the route's own."""
+    route = getattr(request.scope.get("route"), "path", None)
+    if not route:
+        return "an unknown route"
+    if ":path}" in route:  # one part can take many: the prefix can't be told
+        return route
+    asked, own = request.url.path.split("/"), route.split("/")
+    return "/".join(asked[: max(1, len(asked) - len(own) + 1)]) + route
+
+
+def _where(exc: BaseException) -> str:
+    """The last line of Requestarr's own code an error passed through
+    (services/roles.py:123 in create): where to look, without the values a
+    full traceback can show."""
+    root = Path(__file__).resolve().parent
+    found = None
+    tb = exc.__traceback__
+    while tb is not None:
+        try:
+            Path(tb.tb_frame.f_code.co_filename).resolve().relative_to(root)
+            found = tb
+        except ValueError:
+            pass
+        tb = tb.tb_next
+    if found is None:
+        return "an unknown place"
+    code = found.tb_frame.f_code
+    file = Path(code.co_filename).resolve().relative_to(root).as_posix()
+    return f"{file}:{found.tb_lineno} in {code.co_name}"
+
+
 def create_app() -> FastAPI:
     # No public API docs: they would list every route, admin ones included.
     app = FastAPI(
@@ -319,6 +355,32 @@ def create_app() -> FastAPI:
         if getattr(request.state, "broken_text", False):
             return _broken_text_answer()
         return JSONResponse({"detail": _plain_errors(exc.errors())}, status_code=422)
+
+    @app.exception_handler(IntegrityError)
+    async def clashed(request: Request, exc: IntegrityError):
+        """A save that broke a unique key because another save of the same
+        thing got there a moment before (saving.py covers the ones known).
+        The person hears it in words, with a 409, and the log keeps it as an
+        error, a fault to look at: the route and the database's own words
+        (which name the table and column, never the values). Any other
+        broken rule is a bug: a 500, as before."""
+        if not saving.is_clash(exc):
+            raise exc
+        log.error(
+            "A save clashed with another one: %s %s, at %s: %s",
+            request.method,
+            _route_of(request),
+            _where(exc),
+            exc.orig,
+        )
+        return JSONResponse(
+            {
+                "detail": words.tr(
+                    "Someone saved the same thing at the same moment. Reload the page to see it, then try again."
+                )
+            },
+            status_code=409,
+        )
 
     @app.exception_handler(UnicodeEncodeError)
     async def broken_text(request: Request, exc: UnicodeEncodeError):

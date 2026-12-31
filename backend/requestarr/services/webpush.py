@@ -37,6 +37,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from ..models import Setting, User, WebPushSub, utcnow
+from ..saving import add_once, first_settings, put_setting
 
 log = logging.getLogger(__name__)
 
@@ -101,12 +102,16 @@ def server_key(db: Session) -> ec.EllipticCurvePrivateKey:
     # nosemgrep: python.cryptography.security.insufficient-ec-key-size.insufficient-ec-key-size
     key = ec.generate_private_key(ec.SECP256R1())
     raw = key.private_numbers().private_value.to_bytes(32, "big")
-    for name, value in ((PRIVATE_KEY, b64u(raw)), (PUBLIC_KEY, b64u(_public_bytes(key)))):
-        saved = db.get(Setting, name)
-        if saved is None:
-            db.add(Setting(key=name, value=value))
-        else:
-            saved.value = value
+    made = {PRIVATE_KEY: b64u(raw), PUBLIC_KEY: b64u(_public_bytes(key))}
+    if replaced:
+        for name, value in made.items():
+            put_setting(db, name, value)
+    else:
+        # The first key: two first asks at once agree on one, the first
+        # saved (saving.first_settings), so both sign with the same key.
+        saved = first_settings(db, made)
+        if saved[PRIVATE_KEY] != made[PRIVATE_KEY]:
+            key = _private_from(unb64u(saved[PRIVATE_KEY]))
     db.commit()
     if replaced:
         # Browsers signed up with the old key can't take alerts signed by this one.
@@ -154,9 +159,10 @@ def register(
 ) -> None:
     sub = db.scalar(select(WebPushSub).where(WebPushSub.endpoint == endpoint))
     if sub is None:
-        sub = WebPushSub(endpoint=endpoint)
-        db.add(sub)
-    elif sub.user_id != user.id:
+        # The same browser signing up twice at once makes one row (saving.add_once).
+        add_once(db, WebPushSub, endpoint=endpoint, user_id=user.id, p256dh=p256dh, auth=auth)
+        sub = db.scalar(select(WebPushSub).where(WebPushSub.endpoint == endpoint))
+    if sub.user_id != user.id:
         log.info("A browser moved from user %s to user %s", sub.user_id, user.id)
     sub.user_id = user.id
     sub.p256dh, sub.auth = p256dh, auth

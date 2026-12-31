@@ -1153,5 +1153,8 @@
   "Comic and manga searches go to the server's Bindarr, which asks ComicVine (comics) or AniList (anilist.co, manga) by the words searched; nothing about you is sent. Their covers come from ComicVine's and AniList's picture servers.": "Comic- und Manga-Suchen gehen an das Bindarr des Servers, das ComicVine (Comics) oder AniList (anilist.co, Manga) nach den gesuchten Wörtern fragt; nichts über dich wird geschickt. Ihre Cover kommen von den Bildservern von ComicVine und AniList.",
   "That number is too big.": "Diese Zahl ist zu groß.",
   "The text has a broken character in it. Nothing was saved.": "Der Text enthält ein beschädigtes Zeichen. Es wurde nichts gespeichert.",
-  "The email didn't go out. An admin can see why in the log.": "Die E-Mail ist nicht rausgegangen. Ein Admin sieht im Log, warum."
+  "The email didn't go out. An admin can see why in the log.": "Die E-Mail ist nicht rausgegangen. Ein Admin sieht im Log, warum.",
+  "Requestarr is still saving another request. Try again in a moment.": "Requestarr speichert gerade noch eine andere Anfrage. Versuch es gleich noch mal.",
+  "Requestarr is still saving another one. Try again in a moment.": "Requestarr speichert gerade noch einen anderen Eintrag. Versuch es gleich noch mal.",
+  "Someone saved the same thing at the same moment. Reload the page to see it, then try again.": "Jemand hat im selben Moment dasselbe gespeichert. Lade die Seite neu, um es zu sehen, und versuch es dann noch mal."
 }

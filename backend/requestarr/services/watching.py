@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 
 from ..db import SessionLocal
 from ..models import KIND_MOVIE, KIND_TV, MEDIA_PLEX, MediaLink, Setting, User, Watch, utcnow
+from ..saving import put_setting
 from . import library, media
 from .media import MediaError
 from .words import say
@@ -55,12 +56,7 @@ def on(db: Session) -> bool:
 
 def set_on(db: Session, value: bool) -> None:
     """Turn reading on or off. Off forgets everything kept."""
-    row = db.get(Setting, ON_KEY)
-    text = "1" if value else "0"
-    if row is None:
-        db.add(Setting(key=ON_KEY, value=text))
-    else:
-        row.value = text
+    put_setting(db, ON_KEY, "1" if value else "0")
     if not value:
         forget(db)
     db.commit()
@@ -234,11 +230,7 @@ def _cursor(db: Session) -> int:
 
 
 def _save(db: Session, key: str, value: str) -> None:
-    row = db.get(Setting, key)
-    if row is None:
-        db.add(Setting(key=key, value=value))
-    else:
-        row.value = value
+    put_setting(db, key, value)
 
 
 def read_plex(db: Session) -> dict:

@@ -18,6 +18,7 @@ from ..db import get_session
 from ..limits import MAX_LIMIT, all_status
 from ..models import KINDS, ROLE_ADMIN, User
 from ..passwords import hash_password, password_problem
+from ..saving import clash_means
 from ..services import avatars, eventlog, media, problem_files, roles, routing, unlisted
 from ..services.words import tr
 from .common import clean_username, user_out, username_key
@@ -156,10 +157,12 @@ def create_user(
         user.set_auto_kinds(KINDS)
     for kind, value in (body.limits or {}).items():
         user.set_own_limit(kind, value)
-    db.add(user)
-    db.flush()
-    eventlog.record(db, "user.add", by=admin, target_user=user)
-    db.commit()
+    # Another save that took the name a moment ago: the same answer as above.
+    with clash_means(db, lambda: HTTPException(status_code=409, detail=tr("That user name is taken."))):
+        db.add(user)
+        db.flush()
+        eventlog.record(db, "user.add", by=admin, target_user=user)
+        db.commit()
     log.info("User %s (%s) created by user %s", user.id, user.role, admin.id)
     return _out(db, user)
 

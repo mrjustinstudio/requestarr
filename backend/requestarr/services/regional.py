@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from sqlalchemy.orm import Session
 
 from ..models import Setting, User
+from ..saving import put_setting
 from .words import tr
 
 DEFAULT_LANGUAGE = "en-US"
@@ -90,14 +91,7 @@ def _get(db: Session, key: str) -> str | None:
 
 
 def _put(db: Session, key: str, value: str | None) -> None:
-    row = db.get(Setting, key)
-    if value is None:
-        if row is not None:
-            db.delete(row)
-    elif row is None:
-        db.add(Setting(key=key, value=value))
-    else:
-        row.value = value
+    put_setting(db, key, value)
 
 
 def server_place(db: Session) -> Place:

@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from .. import __version__
 from ..models import KIND_MOVIE, Setting
+from ..saving import put_setting
 from . import discover, library
 from .media import MediaError
 
@@ -71,12 +72,7 @@ def badges_on(db: Session) -> bool:
 
 
 def set_badges(db: Session, on: bool) -> None:
-    row = db.get(Setting, BADGES_KEY)
-    value = "1" if on else "0"
-    if row is None:
-        db.add(Setting(key=BADGES_KEY, value=value))
-    else:
-        row.value = value
+    put_setting(db, BADGES_KEY, "1" if on else "0")
     db.commit()
 
 

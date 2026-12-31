@@ -55,6 +55,7 @@ from ..models import (
     Setting,
     User,
 )
+from ..saving import first_setting, put_setting
 from . import eventlog
 from .ombi import _clean_name, _free_name, _key
 from .words import Words, now, say
@@ -135,11 +136,7 @@ def save(db: Session, kind: str, values: dict) -> None:
             text = "1" if value else "0"
         else:
             text = "" if value is None else str(value)
-        row = db.get(Setting, _setting_key(kind, name))
-        if row is None:
-            db.add(Setting(key=_setting_key(kind, name), value=text))
-        else:
-            row.value = text
+        put_setting(db, _setting_key(kind, name), text)
     db.commit()
 
 
@@ -173,12 +170,7 @@ def sync_settings(db: Session, kind: str) -> dict:
 
 def save_sync_settings(db: Session, kind: str, values: dict) -> dict:
     out = sync_settings(db, kind) | {k: v for k, v in values.items() if k in SYNC_DEFAULTS}
-    text = json.dumps(out)
-    row = db.get(Setting, _setting_key(kind, "sync"))
-    if row is None:
-        db.add(Setting(key=_setting_key(kind, "sync"), value=text))
-    else:
-        row.value = text
+    put_setting(db, _setting_key(kind, "sync"), json.dumps(out))
     db.commit()
     return out
 
@@ -231,11 +223,8 @@ def plex_client_id(db: Session) -> str:
     stays when Plex is disconnected)."""
     row = db.get(Setting, CLIENT_ID_KEY)
     if row is None or not row.value:
-        value = secrets.token_hex(16)
-        if row is None:
-            db.add(Setting(key=CLIENT_ID_KEY, value=value))
-        else:
-            row.value = value
+        # Two first asks at once agree on one (saving.first_setting).
+        value = first_setting(db, CLIENT_ID_KEY, lambda: secrets.token_hex(16))
         db.commit()
         return value
     return row.value

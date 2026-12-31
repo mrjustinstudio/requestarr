@@ -46,6 +46,7 @@ from ..models import (
     Setting,
     utcnow,
 )
+from ..saving import first_setting
 from . import better, comics, config, events, library, looking, manga, music, problems, progress
 from .arr import GAME_ACTIVE, ArrError, ArrUnreachable
 from .words import now, say, say_n
@@ -77,11 +78,8 @@ _last: dict[str, dict] = {}
 def hook_token(db: Session) -> str:
     row = db.get(Setting, HOOK_TOKEN_KEY)
     if row is None or not row.value:
-        value = secrets.token_urlsafe(24)
-        if row is None:
-            db.add(Setting(key=HOOK_TOKEN_KEY, value=value))
-        else:
-            row.value = value
+        # Two first asks at once agree on one (saving.first_setting).
+        value = first_setting(db, HOOK_TOKEN_KEY, lambda: secrets.token_urlsafe(24))
         db.commit()
         return value
     return row.value

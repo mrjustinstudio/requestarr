@@ -39,6 +39,7 @@ from sqlalchemy.orm import Session
 from .. import __version__
 from ..db import SessionLocal
 from ..models import SavedList, Setting, utcnow
+from ..saving import put_setting
 
 log = logging.getLogger(__name__)
 
@@ -97,12 +98,7 @@ def is_on(db: Session) -> bool:
 
 
 def set_on(db: Session, on: bool) -> None:
-    row = db.get(Setting, _ON_KEY)
-    value = "1" if on else "0"
-    if row is None:
-        db.add(Setting(key=_ON_KEY, value=value))
-    else:
-        row.value = value
+    put_setting(db, _ON_KEY, "1" if on else "0")
     db.commit()
 
 
@@ -165,12 +161,8 @@ def _note(what: str | None) -> None:
     value = json.dumps({"what": what, "at": now, "until": now + REST_FOR}) if what else ""
     try:
         with SessionLocal() as db:
-            row = db.get(Setting, _REST_KEY)
-            if row is None:
-                if what:
-                    db.add(Setting(key=_REST_KEY, value=value))
-            else:
-                row.value = value
+            if what or db.get(Setting, _REST_KEY) is not None:
+                put_setting(db, _REST_KEY, value)
             db.commit()
     except Exception:
         log.exception("ListenBrainz: couldn't save the rest")

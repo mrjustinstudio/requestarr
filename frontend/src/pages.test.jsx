@@ -2460,6 +2460,7 @@ describe('Alerts', () => {
 
 describe('Profiles copied from Ombi', () => {
   it('marks them and sets a first password', async () => {
+    let answer;
     const limits = { movie: null, tv: null, book: null, game: null };
     const copied = {
       id: 5, username: 'kiddo', display_name: 'Kid', role: 'user', is_admin: false, is_active: true,
@@ -2470,7 +2471,10 @@ describe('Profiles copied from Ombi', () => {
       'GET /api/alerts/count': { unread: 0 },
       'GET /api/users': [{ ...boss, role: 'admin', is_active: true, has_password: true, auto_approve: false, limits }, copied],
       'GET /api/roles': ROLES_REPLY,
-      'POST /api/users/5/password': { ...copied, has_password: true },
+      // Answers when the test says, so it can look while the save is running.
+      'POST /api/users/5/password': () => new Promise((resolve) => {
+        answer = () => resolve(reply(200, { ...copied, has_password: true }));
+      }),
     });
     renderAt('/users');
     const user = userEvent.setup();
@@ -2482,8 +2486,13 @@ describe('Profiles copied from Ombi', () => {
     expect(within(list).getAllByRole('listitem')).toHaveLength(1);
     await user.click(screen.getByRole('button', { name: 'Set first password' }));
     await user.type(screen.getByLabelText('Temporary password for kiddo'), 'first password 1');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    // A double click saves once: Save waits while the first one runs.
+    const save = screen.getByRole('button', { name: 'Save' });
+    await user.dblClick(save);
+    expect(save).toBeDisabled();
+    answer();
     await vi.waitFor(() => expect(bodyOf(fetchMock, 'POST', '/api/users/5/password')).toEqual({ password: 'first password 1' }));
+    expect(fetchMock.mock.calls.filter(([u, i]) => u === '/api/users/5/password' && i?.method === 'POST')).toHaveLength(1);
   });
 });
 

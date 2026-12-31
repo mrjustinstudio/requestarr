@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import secrets
+from collections.abc import Iterable
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -42,6 +43,7 @@ from ..models import (
     User,
     utcnow,
 )
+from ..saving import Turns
 from . import along as along_plans
 from . import (
     anime,
@@ -110,6 +112,42 @@ class RequestProblem(Exception):
 
     def __str__(self) -> str:
         return now(self.words)
+
+
+# Asks for the same title take turns (saving.Turns). Two at once (a double
+# click, or two people asking for the same title) would otherwise both find
+# nothing asked yet and both save. Taking turns, the second finds the first
+# one's request and joins it, or hears it's theirs already. Asks for other
+# titles don't wait. A batch (a series, an artist's albums) takes the turn of
+# every title in it. A wait holds a worker thread and a database connection,
+# so it's short: well inside the connection pool's 30 s and a proxy's 60 s.
+ASK_WAIT = 15.0
+_TURNS = Turns()
+
+
+def _busy() -> RequestProblem:
+    return RequestProblem(tr("Requestarr is still saving another request. Try again in a moment."), 503)
+
+
+def one_at_a_time(kind: str | None, *titles: object | Iterable[object]):
+    """Wait until no other ask for these titles of ``kind`` is being saved.
+    A title is its id (TMDB, TVDB, a catalog id); a list counts as many.
+    No titles, or no kind: nothing to wait for (it's turned down anyway)."""
+    names: set[str] = set()
+    for title in titles:
+        many = title if isinstance(title, list | tuple | set) else [title]
+        names.update(str(t).casefold() for t in many if t not in (None, ""))
+    keys = [f"{kind}:{name}" for name in names] if kind else []
+    return _TURNS.taken(keys, ASK_WAIT, _busy)
+
+
+def _title_of(kind: str, asked: dict) -> object:
+    """What one ask (create) is for, as one_at_a_time names it."""
+    if kind == KIND_MOVIE:
+        return asked.get("tmdb_id")
+    if kind == KIND_TV:
+        return asked.get("tvdb_id")
+    return asked.get("foreign_id")
 
 
 class AlreadyAsked(RequestProblem):
@@ -302,7 +340,14 @@ def show(db: Session, tvdb_id: int, four_k: bool = False) -> dict:
 # --- requesting ----------------------------------------------------------------
 
 
-def create(
+def create(db: Session, user: User, kind: str, **asked) -> MediaRequest:
+    """Ask for something (_create says what can be given), in its title's
+    turn (one_at_a_time)."""
+    with one_at_a_time(kind, _title_of(kind, asked)):
+        return _create(db, user, kind, **asked)
+
+
+def _create(
     db: Session,
     user: User,
     kind: str,
@@ -581,7 +626,13 @@ def join(
     return req
 
 
-def create_listed_game(
+def create_listed_game(db: Session, user: User, **asked) -> MediaRequest:
+    """A game asked for by an app (_create_listed_game), in its turn."""
+    with one_at_a_time(KIND_GAME, f"{asked.get('platform')}:{asked.get('title')}"):
+        return _create_listed_game(db, user, **asked)
+
+
+def _create_listed_game(
     db: Session,
     user: User,
     *,
@@ -1214,6 +1265,19 @@ def create_books(
     series_id: int | None = None,
     made_by: User | None = None,
 ) -> dict:
+    """Many books at once (_create_books), in every one's turn."""
+    with one_at_a_time(KIND_BOOK, [foreign_id for _, foreign_id in items]):
+        return _create_books(db, user, items, formats, series_id, made_by)
+
+
+def _create_books(
+    db: Session,
+    user: User,
+    items: list[tuple[str, str]],
+    formats,
+    series_id: int | None = None,
+    made_by: User | None = None,
+) -> dict:
     """Ask for many books in the same formats: one request per book, in
     one batch. Books already on the server or yours are skipped; books
     someone else asked for are joined. The limit counts every book and
@@ -1299,6 +1363,21 @@ def _save_batch(
 
 
 def create_music(
+    db: Session,
+    user: User,
+    artist_id: str,
+    album_ids: list[str] | None,
+    new_albums: bool = False,
+    made_by: User | None = None,
+    picked: dict | None = None,
+) -> dict:
+    """An artist's albums at once (_create_music), in the artist's turn and
+    every picked album's."""
+    with one_at_a_time(KIND_MUSIC, f"artist:{artist_id}", album_ids or []):
+        return _create_music(db, user, artist_id, album_ids, new_albums, made_by, picked)
+
+
+def _create_music(
     db: Session,
     user: User,
     artist_id: str,

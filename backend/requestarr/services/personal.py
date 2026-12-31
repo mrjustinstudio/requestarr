@@ -36,6 +36,7 @@ from ..models import (
     Setting,
     User,
 )
+from ..saving import put_setting
 from . import outgoing
 from .outgoing import TargetProblem
 from .words import keep, tr
@@ -89,11 +90,7 @@ def public_settings(db: Session) -> dict:
 
 
 def _put(db: Session, name: str, value: str | None) -> None:
-    row = db.get(Setting, _key(name))
-    if row is None:
-        db.add(Setting(key=_key(name), value=value or ""))
-    else:
-        row.value = value or ""
+    put_setting(db, _key(name), value or "")
 
 
 def bot_name(token: str) -> str:
@@ -123,12 +120,16 @@ def save_settings(
     ntfy_server: str | None = None,
 ) -> dict:
     """A token left as None keeps the saved one; "" removes it."""
+    # Telegram is asked first: a setting saved holds the database until the
+    # commit, and nobody else should wait on Telegram.
+    if telegram_token is not None:
+        token = outgoing.check_secret(TARGET_TELEGRAM, telegram_token) if telegram_token.strip() else None
+        name = bot_name(token) if token else None
     if on is not None:
         _put(db, "on", "1" if on else "0")
     if telegram_token is not None:
-        token = outgoing.check_secret(TARGET_TELEGRAM, telegram_token) if telegram_token.strip() else None
         _put(db, "telegram_token", token)
-        _put(db, "telegram_name", bot_name(token) if token else None)
+        _put(db, "telegram_name", name)
     if pushover_token is not None:
         token = outgoing.check_secret(TARGET_PUSHOVER, pushover_token) if pushover_token.strip() else None
         _put(db, "pushover_token", token)

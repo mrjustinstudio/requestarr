@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .models import KINDS, STATUS_DECLINED, MediaRequest, Setting, User, utcnow
+from .saving import put_setting
 from .services import words
 from .services.words import keep, tr, tr_n
 
@@ -74,15 +75,7 @@ def _read(db: Session, key: str) -> str | None:
 
 
 def _write(db: Session, key: str, value: str | None) -> None:
-    row = db.get(Setting, key)
-    if value is None:
-        if row is not None:
-            db.delete(row)
-        return
-    if row is None:
-        db.add(Setting(key=key, value=value))
-    else:
-        row.value = value
+    put_setting(db, key, value)
 
 
 def _as_int(raw: str | None) -> int | None:

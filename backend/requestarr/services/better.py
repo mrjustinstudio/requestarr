@@ -244,7 +244,20 @@ def _already(db: Session, kind: str, ident, season: int | None, episodes: list[i
 
 def ask(db: Session, user: User, body: dict) -> MediaRequest:
     """Ask for a better copy. ``body``: kind, tmdb_id or tvdb_id, reason,
-    note, and for TV the season and (optional) episodes."""
+    note, and for TV the season and (optional) episodes. Two at once take
+    turns (requesting.one_at_a_time), so one copy is asked for, not two."""
+    from . import requesting  # requesting sends better copies through here
+
+    kind = body.get("kind")
+    try:
+        title = body.get("tmdb_id") if kind == KIND_MOVIE else body.get("tvdb_id")
+        with requesting.one_at_a_time(kind if isinstance(kind, str) else None, title):
+            return _ask(db, user, body)
+    except requesting.RequestProblem as e:
+        raise BetterProblem(str(e), e.status_code) from e
+
+
+def _ask(db: Session, user: User, body: dict) -> MediaRequest:
     kind = body.get("kind")
     if kind not in KINDS:
         raise BetterProblem(tr("Better copies are for movies and TV shows."), 422)

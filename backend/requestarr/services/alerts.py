@@ -59,6 +59,7 @@ from ..models import (
     User,
     utcnow,
 )
+from ..saving import put_setting
 from . import events, followers, mail_providers, outgoing, personal, push, regional, tmdb, webpush
 from .words import Words, now, say, say_n, text_of, tr
 
@@ -164,12 +165,7 @@ def save_settings(db: Session, values: dict) -> None:
             continue
         if name in SECRETS and value is None:
             continue
-        text = "" if value is None else str(value)
-        row = db.get(Setting, _key(name))
-        if row is None:
-            db.add(Setting(key=_key(name), value=text))
-        else:
-            row.value = text
+        put_setting(db, _key(name), "" if value is None else str(value))
     db.commit()
 
 

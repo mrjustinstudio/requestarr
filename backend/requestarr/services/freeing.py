@@ -44,6 +44,7 @@ from ..models import (
     User,
     utcnow,
 )
+from ..saving import Turns, add_once, put_setting
 from . import along as alongs
 from . import config, discover, eventlog, events, followers, library, progress, tmdb, watching
 from .arr import ArrError, movie_result, series_result
@@ -112,12 +113,7 @@ def suggest_on(db: Session) -> bool:
 
 
 def set_suggest(db: Session, on: bool) -> None:
-    row = db.get(Setting, SUGGEST_KEY)
-    value = "1" if on else "0"
-    if row is None:
-        db.add(Setting(key=SUGGEST_KEY, value=value))
-    else:
-        row.value = value
+    put_setting(db, SUGGEST_KEY, "1" if on else "0")
     db.commit()
 
 
@@ -186,11 +182,29 @@ def _new(db: Session, kind: str, ident: int, season: int | None) -> FreeUp:
 # --- saying it's no longer needed -----------------------------------------------------
 
 
+# Two people saying it of the same title at once (or a double click) take
+# turns (saving.Turns), so they share one free-up instead of making two.
+# Other titles don't wait.
+_MARKING = Turns()
+MARK_WAIT = 15.0  # like requesting.ASK_WAIT
+TIMER_WAIT = 120.0  # Watch as you go's timer: nobody is waiting on it
+
+
+def _busy() -> FreeError:
+    return FreeError(tr("Requestarr is still saving another one. Try again in a moment."), 503)
+
+
 def mark(
     db: Session, user: User, kind: str, *, tmdb_id=None, tvdb_id=None, season: int | None = None
 ) -> FreeUp:
     """Say a movie, show or season is no longer needed. Joins one already
     waiting. Admins hear about it."""
+    title = f"{kind}:{tmdb_id if kind == KIND_MOVIE else tvdb_id}"
+    with _MARKING.taken([title], MARK_WAIT, _busy):
+        return _mark(db, user, kind, tmdb_id=tmdb_id, tvdb_id=tvdb_id, season=season)
+
+
+def _mark(db: Session, user: User, kind: str, *, tmdb_id, tvdb_id, season: int | None) -> FreeUp:
     if kind not in SERVICE:
         raise FreeError(tr("Only movies and shows can be freed up."))
     if not user.can("free"):
@@ -204,9 +218,7 @@ def mark(
         row = _new(db, kind, ident, season)
         db.add(row)
         db.flush()
-    asked = db.scalar(select(FreeUpAsk).where(FreeUpAsk.free_up_id == row.id, FreeUpAsk.user_id == user.id))
-    if asked is None:
-        db.add(FreeUpAsk(free_up_id=row.id, user_id=user.id))
+    if add_once(db, FreeUpAsk, free_up_id=row.id, user_id=user.id):
         db.commit()
         log.info("User %s says %r is no longer needed", user.id, label(row))
         events.free_up_asked(db, row, user)
@@ -216,7 +228,14 @@ def mark(
 def add_finished(db: Session, req: MediaRequest, season: int, *, auto: bool) -> FreeUp:
     """Watch as you go: a season its requester finished goes on the list
     (joining one someone already put there). With ``auto`` (an admin turned
-    on freeing finished seasons without asking) it's freed up at once."""
+    on freeing finished seasons without asking) it's freed up at once. In
+    the show's turn, like mark: still busy past TIMER_WAIT, the timer's run
+    fails and the next one tries again."""
+    with _MARKING.taken([f"{KIND_TV}:{req.tvdb_id}"], TIMER_WAIT, _busy):
+        return _add_finished(db, req, season, auto=auto)
+
+
+def _add_finished(db: Session, req: MediaRequest, season: int, *, auto: bool) -> FreeUp:
     row = _waiting(db, KIND_TV, req.tvdb_id, season)
     if row is None:
         row = _new(db, KIND_TV, req.tvdb_id, season)

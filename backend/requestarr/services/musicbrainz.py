@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 
 from .. import __version__
 from ..models import Setting
+from ..saving import put_setting
 from .words import Words, now, say
 
 log = logging.getLogger(__name__)
@@ -82,12 +83,7 @@ def is_on(db: Session) -> bool:
 
 
 def set_on(db: Session, on: bool) -> None:
-    row = db.get(Setting, _ON_KEY)
-    value = "1" if on else "0"
-    if row is None:
-        db.add(Setting(key=_ON_KEY, value=value))
-    else:
-        row.value = value
+    put_setting(db, _ON_KEY, "1" if on else "0")
     db.commit()
 
 

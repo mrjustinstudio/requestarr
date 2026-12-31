@@ -122,7 +122,16 @@ def _tidy(text: str | None) -> str | None:
     return " ".join((text or "").split()) or None
 
 
-def create(
+def create(db: Session, user: User, **asked) -> MediaRequest:
+    """A book asked for by what someone knows about it (_create), in the
+    books' turn (requesting.one_at_a_time)."""
+    title = asked.get("title")
+    typed = title_key(_tidy(title) or "") if isinstance(title, str) else None
+    with requesting.one_at_a_time(KIND_BOOK, typed and f"typed:{typed}"):
+        return _create(db, user, **asked)
+
+
+def _create(
     db: Session,
     user: User,
     *,

@@ -19,6 +19,9 @@ def _engine():
         f"sqlite:///{settings.db_path}",
         future=True,
         connect_args={"check_same_thread": False},
+        # A database error's text leaves out the values it was saving (a key,
+        # a token, a password hash), so a logged traceback can't show them.
+        hide_parameters=True,
     )
 
     @event.listens_for(eng, "connect")

@@ -3,16 +3,19 @@ a movie, show or season on the server can go; an admin frees it (Radarr or
 Sonarr unmonitor it, then delete its files) or keeps it. Radarr, Sonarr and
 TMDB are fakes."""
 
+import time
 from datetime import timedelta
 
 import pytest
+from sqlalchemy import func, select
 
 from requestarr.db import SessionLocal
-from requestarr.models import KIND_MOVIE, KIND_TV, Alert, MediaRequest, Watch, utcnow
+from requestarr.models import KIND_MOVIE, KIND_TV, Alert, FreeUp, FreeUpAsk, MediaRequest, Watch, utcnow
 from requestarr.services import discover, freeing
 
 from . import test_titles
 from .conftest import make_user, sign_in
+from .test_saving_twice import at_once
 
 fakes = test_titles.fakes
 ready = test_titles.ready
@@ -116,6 +119,27 @@ def test_a_movie_on_the_server_can_be_marked_and_unmarked(app, ready, fakes):
     assert listed(ready)["waiting"] == []
     assert page(kid, "movie", 603)["free_up"]["mine"] is None
     assert status_of(rid) == "available"
+
+
+def test_two_people_saying_it_at_once_share_one_free_up(app, ready, fakes, monkeypatch):
+    """They take turns (saving.Turns): the second joins the first one's."""
+    kid, sam = person(app, ready), person(app, ready, "sam")
+    movie_on_server(fakes)
+    real = freeing._on_server
+
+    def slow(*args, **kwargs):  # without turns, both would look before either saved one
+        out = real(*args, **kwargs)
+        time.sleep(0.3)
+        return out
+
+    monkeypatch.setattr(freeing, "_on_server", slow)
+    body = {"kind": "movie", "tmdb_id": 603}
+    out = at_once(lambda: kid.post("/api/free-ups", json=body), lambda: sam.post("/api/free-ups", json=body))
+    assert [r.status_code for r in out] == [201, 201], [r.text for r in out]
+    assert out[0].json()["id"] == out[1].json()["id"]
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count(FreeUp.id))) == 1
+        assert db.scalar(select(func.count(FreeUpAsk.id))) == 2
 
 
 def test_only_what_is_on_the_server_can_be_marked(app, ready, fakes):

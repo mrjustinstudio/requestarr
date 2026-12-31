@@ -39,6 +39,7 @@ from ..models import (
     WatchAlong,
     utcnow,
 )
+from ..saving import put_setting
 from . import config, media, routing, watching
 from .arr import ArrError, series_result
 from .words import english, tr
@@ -83,11 +84,7 @@ def save_settings(db: Session, *, ahead: int, pause_weeks: int, auto_free: bool)
     values = {AHEAD_KEY: str(min(3, max(1, ahead))), PAUSE_KEY: str(min(52, max(1, pause_weeks))),
               AUTO_KEY: "1" if auto_free else "0"}  # fmt: skip
     for key, value in values.items():
-        row = db.get(Setting, key)
-        if row is None:
-            db.add(Setting(key=key, value=value))
-        else:
-            row.value = value
+        put_setting(db, key, value)
     db.commit()
     return settings(db)
 

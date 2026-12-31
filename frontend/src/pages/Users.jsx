@@ -180,6 +180,7 @@ function Row({ u, me, roles, onChange, onError }) {
   const [resetting, setResetting] = useState(false);
   const [editingLimits, setEditingLimits] = useState(false);
   const [temp, setTemp] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
 
   const patch = async (body) => {
     try {
@@ -190,6 +191,7 @@ function Row({ u, me, roles, onChange, onError }) {
     }
   };
   const reset = async () => {
+    setResetBusy(true);
     try {
       await api(`/users/${u.id}/password`, { method: 'POST', body: { password: temp } });
       setResetting(false);
@@ -197,6 +199,8 @@ function Row({ u, me, roles, onChange, onError }) {
       onChange();
     } catch (err) {
       onError(err.message);
+    } finally {
+      setResetBusy(false);
     }
   };
   const unlink = async (l) => {
@@ -294,7 +298,7 @@ function Row({ u, me, roles, onChange, onError }) {
           <div className="flex flex-wrap justify-end gap-2">
             <input className="field max-w-xs" placeholder={t('Temporary password')} aria-label={t('Temporary password for {name}', { name: u.username })}
               value={temp} onChange={(e) => setTemp(e.target.value)} />
-            <button className="btn" disabled={!temp} onClick={reset}>{t('Save')}</button>
+            <button className="btn" disabled={resetBusy || !temp} onClick={reset}>{t('Save')}</button>
           </div>
         )}
         {editingLimits && (

@@ -68,6 +68,7 @@ from ..models import (
     Setting,
     utcnow,
 )
+from ..saving import put_setting
 from . import config as service_config
 from . import jobs, media
 from .media import MediaError
@@ -998,13 +999,7 @@ def app_settings(db: Session) -> dict[str, str | None]:
 def save_links(db: Session, values: dict[str, str | None]) -> None:
     global _apps
     for app, value in values.items():
-        key = LINK_KEYS[app]
-        row = db.get(Setting, key)
-        text = value or ""
-        if row is None:
-            db.add(Setting(key=key, value=text))
-        else:
-            row.value = text
+        put_setting(db, LINK_KEYS[app], value or "")
     db.commit()
     _apps = None
 

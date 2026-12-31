@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..models import MEDIA_PROXY, ROLE_USER, MediaLink, Setting, User, utcnow
+from ..saving import put_setting
 from .words import tr
 
 log = logging.getLogger(__name__)
@@ -119,12 +120,7 @@ def save(db: Session, values: dict) -> dict:
     if clean["email_header"] and clean["email_header"].lower() == clean["header"].lower():
         raise ProxySignInError(tr("The email header must be a different one."))
     for name, value in clean.items():
-        text = ("1" if value else "0") if name in SWITCHES else (value or "")
-        row = db.get(Setting, _setting_key(name))
-        if row is None:
-            db.add(Setting(key=_setting_key(name), value=text))
-        else:
-            row.value = text
+        put_setting(db, _setting_key(name), ("1" if value else "0") if name in SWITCHES else (value or ""))
     db.commit()
     return get(db)
 

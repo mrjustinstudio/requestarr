@@ -177,6 +177,10 @@ it changes it, and everything you set up keeps working. Three things to know:
   reason.
 
 ### Security
+- **A failed save never shows what it was saving in the log.** A database error written to the
+  log, with its traceback, could show the values being saved: an API key, a token, a password
+  hash. They're left out now, so the log file, System > Logs and Copy diagnostics name the table
+  and column only.
 - **Pages take styles from Requestarr's own files only.** The website's policy no longer
   allows `'unsafe-inline'` styles, so a `style="..."` slipped into a page does nothing. The
   privacy and trailer pages, which have their own small style block, let in exactly that block
@@ -267,6 +271,17 @@ it changes it, and everything you set up keeps working. Three things to know:
   still work with a key).
 
 ### Fixed
+- **Saving the same thing twice at once works.** A double click on Save, or two people saving at
+  the same moment, could end in a server error when the setting was new. Settings now save in one
+  step that can't clash. A double click on Request, or two people asking for the same title at
+  once, makes one request: the second waits its turn, then joins it or hears it's already
+  theirs. Asks for other titles don't wait. The same goes for joining a request, saying
+  something is no longer needed, new roles and users, first-run setup, and a phone or browser
+  signing up for alerts. Anything that still clashes says so in words (a 409) instead of a
+  server error, and the log keeps it as an error, with the route and the database's own words.
+- Settings, Telegram alerts: saving a bot token no longer holds up other saves while Telegram
+  answers.
+- Users: the temporary password's Save waits while it saves, so a double click saves once.
 - Settings, Connections: the example addresses for Bindarr and Arcadarr had the wrong ports. They
   now show 8000 for Bindarr and 6502 for Arcadarr, the ports each app uses.
 - The trailer page (where the phone plays trailers) had no tab icon: its own policy blocked it.

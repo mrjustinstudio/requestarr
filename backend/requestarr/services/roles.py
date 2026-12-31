@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import KINDS, KINDS_4K, RIGHTS, ROLE_ADMIN, ROLE_MANAGER, ROLE_USER, Role, User
+from ..saving import clash_means
 from . import eventlog
 from .words import keep, tr, tr_n
 
@@ -151,6 +152,13 @@ def apply(role: Role, changes: dict) -> None:
             setattr(role, column, bool(changes[name]))
 
 
+def _taken_now(db: Session, clean: str) -> RoleProblem:
+    """Another save took this name a moment ago (saving.clash_means): the
+    same answer the check before saving gives."""
+    taken = db.scalar(select(Role).where(Role.name_key == clean.lower()))
+    return RoleProblem(tr("There's a role called {name} already.", name=taken.name if taken else clean), 409)
+
+
 def create(db: Session, admin: User, name: str, changes: dict) -> dict:
     """A new role. It starts like the starting User role, so a new role is
     only what the admin changes on it."""
@@ -168,20 +176,24 @@ def create(db: Session, admin: User, name: str, changes: dict) -> dict:
     for column in RIGHTS.values():
         setattr(role, column, getattr(base, column))
     apply(role, changes)
-    db.add(role)
-    eventlog.record(db, "role.add", by=admin, target=role.name)
-    db.commit()
+    with clash_means(db, lambda: _taken_now(db, clean)):
+        db.add(role)
+        eventlog.record(db, "role.add", by=admin, target=role.name)
+        db.commit()
     log.info("Role %s (%s) made by user %s", role.id, role.name, admin.id)
     return role_out(role)
 
 
 def update(db: Session, admin: User, role_id: int, changes: dict) -> dict:
     role = get(db, role_id)
+    clean = role.name
     if changes.get("name") is not None:
-        role.name, role.name_key = _name(db, changes["name"], role.id)
+        clean, key = _name(db, changes["name"], role.id)
+        role.name, role.name_key = clean, key
     apply(role, changes)
-    eventlog.record(db, "role.change", by=admin, target=role.name)
-    db.commit()
+    with clash_means(db, lambda: _taken_now(db, clean)):
+        eventlog.record(db, "role.change", by=admin, target=role.name)
+        db.commit()
     log.info("Role %s (%s) changed by user %s", role.id, role.name, admin.id)
     return role_out(role, counts(db).get(role.id, 0))
 
