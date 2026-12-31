@@ -298,8 +298,18 @@ it changes it, and everything you set up keeps working. Three things to know:
   from the words around them without their colour (on My account, Settings, title, book, album
   and comic pages, Alerts, My requests and the sign-in page).
 - **Pages open faster on a slow connection.** The website's scripts and styles go out compressed
-  (gzip), about a quarter of their size: the main script is about 220 KB instead of 800 KB. API
-  answers and pages aren't compressed, as before.
+  (gzip), about a quarter of their size. API answers and pages aren't compressed, as before.
+- **The admin pages load when they're opened.** Settings, System, Users, Approvals and Free up
+  space each have their own file. The main script every visit loads is 624 KB instead of 816 KB
+  (181 KB compressed instead of 228 KB). A page opened by its address names its file in the page,
+  so it downloads alongside the main one. From the menu, a page's file is fetched as soon as its
+  link is pointed at, touched or focused, and loading lines show if it's still on its way. If
+  Requestarr was updated while a tab was open, a page whose old file is gone says so and offers
+  Reload. Under a URL base the files come from it too.
+- **My account shows something straight away.** The picture, look, password and My data cards
+  need nothing from the server, so they come first and show at once. The cards that load wait for
+  each other and then show together below them, as before, so nothing moves. On a phone the
+  page's largest paint went from 2.8 s to 0.9 s.
 - **Settings, Connections no longer jumps while it loads.** Its cards wait until the saved
   connections are known, with the loading lines in their place, instead of moving down when the
   list arrives.

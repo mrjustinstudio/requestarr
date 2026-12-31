@@ -822,11 +822,14 @@ function About({ waiting }) {
   );
 }
 
-// The cards that load their own data. The page's cards show once they have
-// all answered (or after LATE_WAIT), so nothing moves while one comes in or
-// turns out to have nothing to show; until then the page is hidden (each
-// card that has its data already keeps its place) and loading lines show
-// on top.
+// The cards that load their own data. They show once they have all answered
+// (or after LATE_WAIT), so nothing moves while one comes in or turns out to
+// have nothing to show; until then they're hidden (each keeps its place) with
+// loading lines on top. The cards that need nothing from the server (picture,
+// look, password, My data) come first and show at once, so the page has
+// something real to paint straight away, and nothing above the late cards
+// moves when they show. The cards after the late ones wait with them, since
+// they'd move.
 const LATE = ['alerts', 'place', 'channels', 'media', 'limits', 'signins'];
 const LATE_WAIT = 4000;
 function useLateCards() {
@@ -853,6 +856,22 @@ export default function Account({ user, onChanged, onPasswordChanged, onDeleted,
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-semibold leading-tight">{t('My account')}</h1>
+      <div className="grid items-start gap-6 xl:grid-cols-2">
+        <ProfilePicture user={user} onChanged={onChanged} />
+        <Appearance />
+        <div className="card max-w-sm">
+          <h2 className="mb-4 text-lg font-medium">
+            {user.has_password ? t('Change my password') : t('Choose a Requestarr password')}
+          </h2>
+          {!user.has_password && (
+            <p className="mb-3 text-sm text-zinc-400">
+              {t('You sign in with a media server. A password lets you sign in without it too.')}
+            </p>
+          )}
+          <ChangePassword onDone={onPasswordChanged} hasPassword={user.has_password} />
+        </div>
+        <MyData />
+      </div>
       <div className="relative">
         {waiting && (
           <div className="absolute inset-x-0 top-0">
@@ -860,27 +879,13 @@ export default function Account({ user, onChanged, onPasswordChanged, onDeleted,
           </div>
         )}
         <div aria-busy={waiting} className={`grid items-start gap-6 xl:grid-cols-2${waiting ? ' invisible' : ''}`}>
-          <ProfilePicture user={user} onChanged={onChanged} />
-          <Appearance />
           <MyLimits onLoaded={loaded} />
-          <div className="card max-w-sm">
-            <h2 className="mb-4 text-lg font-medium">
-              {user.has_password ? t('Change my password') : t('Choose a Requestarr password')}
-            </h2>
-            {!user.has_password && (
-              <p className="mb-3 text-sm text-zinc-400">
-                {t('You sign in with a media server. A password lets you sign in without it too.')}
-              </p>
-            )}
-            <ChangePassword onDone={onPasswordChanged} hasPassword={user.has_password} />
-          </div>
           <MediaAccounts user={user} onLoaded={loaded} />
           <SignIns onSignedOut={onSignedOut || onDeleted} onLoaded={loaded} />
           <LanguageAndCountry onChanged={onChanged} onLoaded={loaded} />
           <AlertChoices onLoaded={loaded} />
           <OwnChannels onLoaded={loaded} />
           <About waiting={waiting} />
-          <MyData />
           <DeleteProfile onDeleted={onDeleted} hasPassword={user.has_password} />
         </div>
       </div>

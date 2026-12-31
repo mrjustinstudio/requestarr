@@ -15,16 +15,11 @@ import Setup from './pages/Setup.jsx';
 import Login from './pages/Login.jsx';
 import ChangePassword from './pages/ChangePassword.jsx';
 import Home from './pages/Home.jsx';
-import Users from './pages/Users.jsx';
-import System from './pages/System.jsx';
 import UpdateBanner from './components/UpdateBanner.jsx';
-import { LoadingLines, NotAllowed, NotFound } from './components/PageStates.jsx';
+import { LoadingLines, NotAllowed, NotFound, PageLoadProblem } from './components/PageStates.jsx';
 import Confirm from './components/Confirm.jsx';
-import Settings from './pages/Settings.jsx';
 import Search from './pages/Search.jsx';
 import Requests from './pages/Requests.jsx';
-import Approvals from './pages/Approvals.jsx';
-import FreeUp from './pages/FreeUp.jsx';
 import Problems from './pages/Problems.jsx';
 import Alerts from './pages/Alerts.jsx';
 import Account from './pages/Account.jsx';
@@ -37,10 +32,41 @@ import ComicPage from './pages/Comic.jsx';
 import ArtistPage from './pages/Artist.jsx';
 import AlbumPage from './pages/Album.jsx';
 import Toasts from './components/Toasts.jsx';
-import { withBase } from './base.js';
+import { BASE, withBase } from './base.js';
 import { SetUp } from './setUp.js';
 import { linkBrowser, signOffBrowser } from './webPush.js';
 import { currentLanguage, fileFor, setLanguage, t, tp, useLanguage } from './i18n.js';
+import { lazyPage } from './lazyPage.js';
+
+// The admin pages load when they're first opened, so the file every visit
+// loads (sign-in, Discover, Requests, My account) stays small.
+const Settings = lazyPage(() => import('./pages/Settings.jsx'));
+const System = lazyPage(() => import('./pages/System.jsx'));
+const Users = lazyPage(() => import('./pages/Users.jsx'));
+const Approvals = lazyPage(() => import('./pages/Approvals.jsx'));
+const FreeUp = lazyPage(() => import('./pages/FreeUp.jsx'));
+// Opened straight at one of them: its code is fetched now, alongside the
+// sign-in check, not after it. Keyed by the address's first part, as in the
+// routes below.
+const ADMIN_PAGES = new Map([
+  ['settings', Settings],
+  ['system', System],
+  ['users', Users],
+  ['approvals', Approvals],
+  ['free-up', FreeUp],
+]);
+function startOwnPage(path = window.location.pathname) {
+  const own = BASE && path.startsWith(`${BASE}/`) ? path.slice(BASE.length) : path;
+  ADMIN_PAGES.get(own.split('/')[1])?.preload();
+}
+startOwnPage();
+// Pointing at, touching or moving the keyboard to a menu link to one of
+// them fetches its code too, so it's usually here by the click. Nothing is
+// fetched before someone reaches for the menu, so other pages don't pay.
+function fetchLinkedPage(event) {
+  const href = event.target.closest?.('a[href]')?.getAttribute('href');
+  if (href) startOwnPage(href);
+}
 
 // requestarr.app's mark (public/favicon.svg) beside the name.
 function Brand({ size = 'h-7 w-7', className = 'text-xl' }) {
@@ -168,7 +194,7 @@ function Sidebar({ user, folded, onFold, systemCount }) {
           <Brand />
         )}
       </div>
-      <nav aria-label={t('Main')} className="flex-1 space-y-1 overflow-y-auto p-2">
+      <nav aria-label={t('Main')} className="flex-1 space-y-1 overflow-y-auto p-2" onPointerOver={fetchLinkedPage} onFocus={fetchLinkedPage}>
         <NavLinks user={user} folded={folded} idPrefix="side" systemCount={systemCount} />
       </nav>
       <div className="shrink-0 space-y-1 border-t border-zinc-800 p-2">
@@ -225,7 +251,7 @@ function MobileMenu({ open, onClose, user, systemCount }) {
           <CloseIcon />
         </button>
       </div>
-      <nav aria-label={t('Main')} className="flex-1 space-y-1 p-2">
+      <nav aria-label={t('Main')} className="flex-1 space-y-1 p-2" onPointerOver={fetchLinkedPage} onFocus={fetchLinkedPage}>
         <NavLinks user={user} idPrefix="drawer" systemCount={systemCount} />
       </nav>
     </NavDrawer>
@@ -406,6 +432,7 @@ export default function App() {
         <main className="mx-auto w-full max-w-[2560px] px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-6 sm:px-6 lg:px-8">
           {user.is_admin && <UpdateBanner />}
           <SetUp.Provider value={setUp}>
+          <PageLoadProblem where={pathname}>
           <Routes>
             <Route path="/" element={<Home user={user} />} />
             <Route path="/search" element={<Search isAdmin={user.is_admin} />} />
@@ -450,6 +477,7 @@ export default function App() {
             <Route path="/tv/:id" element={<OldTitle kind="tv" />} />
             <Route path="*" element={<NotFound />} />
           </Routes>
+          </PageLoadProblem>
           </SetUp.Provider>
         </main>
       </div>

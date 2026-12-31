@@ -2682,8 +2682,9 @@ describe('Export my data', () => {
 
 describe('My account while its cards load', () => {
   // Lighthouse: nothing may move while the cards that load late come in, so
-  // the page is hidden until they've all answered, then shows them together.
-  it('shows the cards together once the late ones have answered', async () => {
+  // they're hidden until they've all answered, then show together. The cards
+  // that need nothing from the server show at once, above them.
+  it('shows the ready cards at once and the late ones together once they have answered', async () => {
     const prefs = { email: null, email_alerts: false, email_events: [], choices: [], email_ready: false };
     let answer;
     const limits = new Promise((resolve) => {
@@ -2700,6 +2701,15 @@ describe('My account while its cards load', () => {
     const cards = () => container.querySelector('.grid[aria-busy]');
     await waitFor(() => expect(cards()).toHaveAttribute('aria-busy', 'true'));
     expect(cards()).toHaveClass('invisible');
+    // Picture, look, password and My data show straight away, first, outside the hidden part.
+    const ready = ['Profile picture', 'Appearance', /password/, 'My data'].map((name) =>
+      screen.getByRole('heading', { level: 2, name }),
+    );
+    for (const heading of ready) {
+      expect(cards().contains(heading)).toBe(false);
+      expect(heading.closest('.invisible')).toBeNull();
+      expect(heading.compareDocumentPosition(cards()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
     answer(reply(200, []));
     await waitFor(() => expect(cards()).toHaveAttribute('aria-busy', 'false'));
     expect(cards()).not.toHaveClass('invisible');

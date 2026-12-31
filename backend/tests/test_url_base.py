@@ -1,6 +1,8 @@
 """Serving Requestarr under a sub-path (REQUESTARR_URL_BASE), behind a
 reverse proxy that passes the whole path on."""
 
+import json
+
 import pytest
 from pydantic import ValidationError
 
@@ -230,3 +232,110 @@ def test_the_websites_scripts_go_out_compressed_and_nothing_else(built, monkeypa
         assert page.status_code == 200 and "content-encoding" not in page.headers
         api = c.get(f"{base}/api/auth/status", headers=gzip)
         assert api.status_code == 200 and "content-encoding" not in api.headers
+
+
+# What `npm run build` writes to build-manifest.json, cut down: the main file,
+# two admin pages that load when opened, and a part they share.
+MANIFEST = {
+    "index.html": {
+        "file": "assets/index-abc.js",
+        "isEntry": True,
+        "dynamicImports": ["src/pages/Settings.jsx", "src/pages/System.jsx"],
+    },
+    "src/pages/Settings.jsx": {
+        "file": "assets/Settings-def.js",
+        "isDynamicEntry": True,
+        "imports": ["index.html", "_SectionTabs-ghi.js"],
+    },
+    "src/pages/System.jsx": {
+        "file": "assets/System-jkl.js",
+        "isDynamicEntry": True,
+        "imports": ["index.html", "_SectionTabs-ghi.js"],
+    },
+    "_SectionTabs-ghi.js": {"file": "assets/SectionTabs-ghi.js", "name": "SectionTabs"},
+}
+
+
+def preloads(text):
+    return [line.strip() for line in text.splitlines() if "modulepreload" in line]
+
+
+def test_an_admin_page_opened_by_its_address_names_its_own_code(built):
+    (built / "build-manifest.json").write_text(json.dumps(MANIFEST), encoding="utf-8")
+    with client_for(create_app()) as c:
+        # Fetched alongside the main file, not after it; the main file isn't
+        # named twice.
+        assert preloads(c.get("/settings/connections").text) == [
+            '<link rel="modulepreload" crossorigin href="/assets/Settings-def.js" />',
+            '<link rel="modulepreload" crossorigin href="/assets/SectionTabs-ghi.js" />',
+        ]
+        assert preloads(c.get("/settings").text)[0].endswith('href="/assets/Settings-def.js" />')
+        assert preloads(c.get("/system/status").text)[0].endswith('href="/assets/System-jkl.js" />')
+        # Other pages, and an admin page this build doesn't have, name nothing.
+        for plain in ("/", "/title/movie/603", "/users", "/settingsx", "/constructor", "/index.html"):
+            assert preloads(c.get(plain).text) == [], plain
+        # The page still has everything else.
+        page = c.get("/settings/connections").text
+        assert 'src="/assets/index-abc.js"' in page
+        assert '<meta name="requestarr-base" content="" />' in page
+
+
+def test_an_admin_pages_code_comes_from_the_base(under, built):
+    (built / "build-manifest.json").write_text(json.dumps(MANIFEST), encoding="utf-8")
+    assert preloads(under.get("/requestarr/settings/general").text) == [
+        '<link rel="modulepreload" crossorigin href="/requestarr/assets/Settings-def.js" />',
+        '<link rel="modulepreload" crossorigin href="/requestarr/assets/SectionTabs-ghi.js" />',
+    ]
+    assert preloads(under.get("/requestarr/").text) == []
+
+
+@pytest.mark.parametrize(
+    "odd",
+    [
+        "{not json",
+        "[]",
+        json.dumps({"src/pages/Settings.jsx": "assets/Settings-def.js"}),
+        json.dumps({"src/pages/Settings.jsx": {"file": "../secret.js"}}),
+        json.dumps({"src/pages/Settings.jsx": {"file": "assets/Settings-def.js", "imports": ["nowhere"]}}),
+        json.dumps({"src/pages/Settings.jsx": {"file": "assets/Settings-def.js", "imports": None}}),
+        json.dumps({"src/pages/Settings.jsx": {"file": "assets/Settings-def.js", "imports": 5}}),
+        json.dumps(
+            {"src/pages/Settings.jsx": {"file": "assets/Settings-def.js", "imports": [["x"], {"y": 1}]}}
+        ),
+        json.dumps(
+            {
+                "src/pages/Settings.jsx": {"file": "assets/Settings-def.js", "imports": ["_up"]},
+                "_up": {"file": "assets/../up.js"},
+            }
+        ),
+        json.dumps(
+            {
+                "src/pages/Settings.jsx": {"file": "assets/Settings-def.js", "imports": ["_odd"]},
+                "_odd": {"file": 'assets/a"b.js'},
+            }
+        ),
+        # Nested too deep for the JSON reader.
+        "[" * 100000 + "]" * 100000,
+    ],
+)
+def test_an_odd_manifest_changes_nothing_else(built, odd):
+    (built / "build-manifest.json").write_text(odd, encoding="utf-8")
+    with client_for(create_app()) as c:
+        page = c.get("/settings/connections")
+    assert page.status_code == 200
+    assert 'src="/assets/index-abc.js"' in page.text
+    assert all('href="/assets/Settings-def.js"' in line for line in preloads(page.text))
+
+
+def test_a_shared_part_that_needs_another_is_named_too_once(built):
+    manifest = {
+        "src/pages/Settings.jsx": {"file": "assets/Settings-def.js", "imports": ["index.html", "_a", "_b"]},
+        "_a": {"file": "assets/a-1.js", "imports": ["_c", "_b"]},
+        "_b": {"file": "assets/b-2.js", "imports": ["_a"]},
+        "_c": {"file": "assets/c-3.js", "imports": ["index.html"]},
+        "index.html": {"file": "assets/index-abc.js", "isEntry": True},
+    }
+    (built / "build-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with client_for(create_app()) as c:
+        names = [line.split('href="')[1].split('"')[0] for line in preloads(c.get("/settings").text)]
+    assert names == ["/assets/Settings-def.js", "/assets/a-1.js", "/assets/b-2.js", "/assets/c-3.js"]

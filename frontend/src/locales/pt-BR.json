@@ -2036,5 +2036,6 @@
   "{n} volume|{n} volumes": {
     "one": "{n} volume",
     "other": "{n} volumes"
-  }
+  },
+  "Requestarr may have just been updated. Reload to get the new version.": "O Requestarr pode ter acabado de ser atualizado. Recarregue para obter a versão nova."
 }

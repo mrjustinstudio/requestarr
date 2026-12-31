@@ -17,6 +17,11 @@ export default defineConfig(({ command }) => ({
   build: {
     outDir: '../backend/requestarr/static',
     emptyOutDir: true,
+    // build-manifest.json, beside index.html (a plain name, so the image's
+    // install keeps it like the other site files): the server reads it to
+    // name an admin page's own files in the page opened at its address
+    // (main.py, page_files).
+    manifest: 'build-manifest.json',
   },
   test: {
     environment: 'happy-dom',

@@ -3,7 +3,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import html
+import json
 import logging
+import re
 import secrets
 import sys
 from contextlib import asynccontextmanager
@@ -467,20 +469,86 @@ def from_this_site(request: Request) -> bool:
 
 _index_cache: dict[tuple, str] = {}
 
+# The admin pages' code loads when they're opened (the website's
+# lazyPage.js). A page opened by its address names its code in the page, so
+# the browser fetches it alongside the main file, not after it. The build's
+# manifest (build-manifest.json) says which files those are. Keyed by the
+# address's first part, as the website's routes are.
+LATER_PAGES = {
+    "settings": "src/pages/Settings.jsx",
+    "system": "src/pages/System.jsx",
+    "users": "src/pages/Users.jsx",
+    "approvals": "src/pages/Approvals.jsx",
+    "free-up": "src/pages/FreeUp.jsx",
+}
 
-def index_html(index: Path, base: str) -> str:
+
+# A file the build wrote into assets/, and nothing else.
+_ASSET_JS = re.compile(r"assets/[A-Za-z0-9_.-]+\.js")
+
+
+def page_files(manifest: Path, page: str) -> list[str]:
+    """The files of an admin page (LATER_PAGES): its own and the shared ones
+    it needs (and those they need), but not the main file, which every page
+    loads anyway. None for other pages, or when the build has no manifest or
+    an odd one: the page is served as usual then."""
+    source = LATER_PAGES.get(page)
+    if not source:
+        return []
+    try:
+        chunks = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return []
+    if not isinstance(chunks, dict):
+        return []
+    files: list[str] = []
+    seen: set[str] = set()
+    todo = [source]
+    while todo:
+        name = todo.pop(0)
+        chunk = chunks.get(name)
+        if name in seen or not isinstance(chunk, dict) or chunk.get("isEntry"):
+            continue
+        seen.add(name)
+        file = chunk.get("file")
+        if isinstance(file, str) and _ASSET_JS.fullmatch(file) and ".." not in file:
+            files.append(file)
+        imports = chunk.get("imports")
+        if isinstance(imports, list):
+            todo += [i for i in imports if isinstance(i, str)]
+    return files
+
+
+def index_html(index: Path, base: str, page: str = "") -> str:
     """The website's index.html, ready for the address it's served at. The
     build writes its own files as ./name; they become {base}/name, so they
     load from any page (/title/movie/603 too). A meta tag tells the website
     its base, for its links and calls (the page allows no inline script).
-    Read again when the build changes."""
-    key = (str(index), index.stat().st_mtime_ns, base)
-    if key not in _index_cache:
-        text = index.read_text(encoding="utf-8").replace('="./', f'="{base}/')
-        meta = f'<meta name="requestarr-base" content="{html.escape(base)}" />'
+    An admin page also names its own code (page_files). Read again when the
+    build changes."""
+    manifest = index.parent / "build-manifest.json"
+    try:
+        built = manifest.stat().st_mtime_ns
+    except OSError:
+        built = 0
+    page = page if page in LATER_PAGES else ""
+    key = (str(index), index.stat().st_mtime_ns, built, base, page)
+    cached = _index_cache.get(key)
+    if cached is not None:
+        return cached
+    text = index.read_text(encoding="utf-8").replace('="./', f'="{base}/')
+    head = [f'<meta name="requestarr-base" content="{html.escape(base)}" />']
+    head += [
+        f'<link rel="modulepreload" crossorigin href="{html.escape(f"{base}/{name}")}" />'
+        for name in (page_files(manifest, page) if built else [])
+    ]
+    page_text = text.replace("</head>", "".join(f"  {line}\n" for line in head) + "  </head>", 1)
+    # Pages run on several threads at once: look over a copy, and hand back
+    # this page, not what another thread may have left in the cache.
+    if any(k[:3] != key[:3] for k in list(_index_cache)):
         _index_cache.clear()
-        _index_cache[key] = text.replace("</head>", f"  {meta}\n  </head>", 1)
-    return _index_cache[key]
+    _index_cache[key] = page_text
+    return page_text
 
 
 def _mount_web_ui(app: FastAPI) -> None:
@@ -515,7 +583,9 @@ def _mount_web_ui(app: FastAPI) -> None:
                 # codeql[py/path-injection]
                 return FileResponse(candidate)
         # Always asked for again, so a new version's files are found.
-        return HTMLResponse(index_html(index, base), headers={"Cache-Control": "no-cache"})
+        return HTMLResponse(
+            index_html(index, base, path.split("/", 1)[0]), headers={"Cache-Control": "no-cache"}
+        )
 
 
 def reset_password(username: str) -> int:

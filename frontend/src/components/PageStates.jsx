@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Component, useEffect, useState } from 'react';
 import { Link, useRouteError } from 'react-router';
 import CircleAlert from 'lucide-react/icons/circle-alert';
 import Info from 'lucide-react/icons/info';
@@ -177,6 +177,50 @@ export function NotFound({ as = 'h1' }) {
       {t('The address may be old or mistyped.')}
     </InfoCard>
   );
+}
+
+// While a page's code loads (lazyPage.js): the usual loading lines.
+export function PageLoading() {
+  return <LoadingLines count={6} />;
+}
+
+// A page whose code couldn't load (lazyPage.js), most often because the
+// server was updated while this tab was open, so the old file is gone: say
+// so in place of the page, with Reload, instead of a blank screen. Going to
+// another address (``where``) shows that page as usual; the failed one says
+// so again until a reload. Any other error is a bug, and goes on to the
+// Crashed page as before.
+export class PageLoadProblem extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  componentDidUpdate(before) {
+    if (this.state.error && before.where !== this.props.where) this.setState({ error: null });
+  }
+
+  render() {
+    const { error } = this.state;
+    if (!error) return this.props.children;
+    if (!error.pageLoad) throw error;
+    return (
+      <div role="alert" className="card max-w-xl space-y-3">
+        <h1 className="flex items-center gap-2 text-2xl font-semibold leading-tight">
+          <CircleAlert size={20} aria-hidden="true" className="shrink-0 text-red-400" />
+          {t("Couldn't load this page")}
+        </h1>
+        <p className="text-sm text-zinc-300">
+          {t('Requestarr may have just been updated. Reload to get the new version.')}
+        </p>
+        <button type="button" className="btn h-10" onClick={() => window.location.reload()}>{t('Reload')}</button>
+      </div>
+    );
+  }
 }
 
 // A part of the website broke while drawing (a bug): the app's own page in
