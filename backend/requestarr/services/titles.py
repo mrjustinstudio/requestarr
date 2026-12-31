@@ -526,6 +526,23 @@ def title_by_tvdb(db: Session, tvdb_id: int, place: regional.Place | None = None
     return title(db, KIND_TV, tmdb_id, place)
 
 
+def tmdb_facts(db: Session, kind: str, tmdb_id: int) -> dict:
+    """TMDB's part of a title page (kept for a day), in the server's
+    language: its title, year, poster and other ids. TitleProblem when
+    there's no key or TMDB doesn't know it."""
+    key = tmdb.get_key(db)
+    if not key:
+        raise TitleProblem(tr("Title pages need a TMDB key. An admin adds it in Settings."), 409)
+    place = regional.server_place(db)
+    try:
+        with tmdb.Tmdb(key, transport=config.TRANSPORT, language=place.language) as tm:
+            return _details(tm, discover._fingerprint(key), kind, tmdb_id)
+    except tmdb.TmdbNotFound as e:
+        raise TitleProblem(tr("TMDB doesn't know that title."), 404) from e
+    except tmdb.TmdbError as e:
+        raise TitleProblem(str(e), 502) from e
+
+
 def title(db: Session, kind: str, tmdb_id: int, place: regional.Place | None = None) -> dict:
     """A title page for a movie or show by its TMDB number, in the place's
     language, with where to watch it in its country (place: the server's

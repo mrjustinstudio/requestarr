@@ -15,7 +15,7 @@ export const SORT = [
   ['old', N('Oldest first')],
   ['title', N('Title A–Z')],
 ];
-export const KIND_NAMES = labels({ movie: N('Movies'), tv: N('TV'), book: N('Books'), comic: N('Comics'), game: N('Games'), music: N('Music'), manga: N('Manga') });
+export const KIND_NAMES = labels({ movie: N('Movies'), tv: N('TV'), book: N('Books'), comic: N('Comics'), game: N('Games'), music: N('Music'), manga: N('Manga'), magazine: N('Magazines'), podcast: N('Podcasts'), youtube: N('YouTube'), subtitles: N('Subtitles') });
 const VIEW_KEY = 'requestarr.myRequests';
 
 export function savedView() {

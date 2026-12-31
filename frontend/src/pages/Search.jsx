@@ -3,6 +3,7 @@ import { Link } from 'react-router';
 import Check from 'lucide-react/icons/check';
 import { api } from '../api.js';
 import { AskForBook } from '../components/AskForBook.jsx';
+import { AskForChannel } from '../components/AskForChannel.jsx';
 import { BookCard } from '../components/BookCard.jsx';
 import { KindIcon } from '../components/KindIcon.jsx';
 import { RecentSearches } from '../components/RecentSearches.jsx';
@@ -35,6 +36,8 @@ const FIND = labels({
   comic: N('Find a comic series'),
   music: N('Find an artist or album'),
   manga: N('Find a manga series'),
+  magazine: N("Type a magazine's name"),
+  podcast: N('Find a podcast'),
   person: N('Find an actor, director or writer'),
 });
 
@@ -62,7 +65,11 @@ function searchLine(item) {
             ? musicLine(item)
             : item.kind === 'manga'
               ? mangaLine(item)
-              : [item.year];
+              : item.kind === 'magazine'
+                ? magazineLine(item)
+                : item.kind === 'podcast'
+                  ? podcastLine(item)
+                  : [item.year];
   // With a badge, the badge says it.
   if (item.joinable && item.state !== 'none' && !item.badge) parts.push(t('Requested'));
   return parts.filter(Boolean).join(' · ');
@@ -87,6 +94,25 @@ function mangaLine(item) {
     item.year,
     item.volumes ? tp(item.volumes, '{n} volume', '{n} volumes') : null,
     item.have > 0 && item.state !== 'available' ? t('{n} on the server', { n: item.have }) : null,
+  ];
+}
+
+// A magazine the server has: who publishes it and how many issues are in.
+// The last card asks for the name as typed.
+function magazineLine(item) {
+  if (item.ask) return [t("Ask for it by this name: new issues come once it's approved")];
+  return [item.publisher, item.have > 0 ? tp(item.have, '{n} issue on the server', '{n} issues on the server') : null];
+}
+
+// A podcast: who makes it, what it's about, how many episodes it has, and
+// Apple's Explicit mark. One the server follows says how many are in.
+function podcastLine(item) {
+  return [
+    item.author ? t('by {author}', { author: item.author }) : null,
+    (item.genres || [])[0],
+    item.episodes ? tp(item.episodes, '{n} episode', '{n} episodes') : null,
+    item.explicit ? t('Explicit') : null,
+    item.in_audiobookshelf && item.state !== 'available' ? t('New episodes come on their own') : null,
   ];
 }
 
@@ -213,6 +239,10 @@ function bodyFor(item, extra) {
   if (item.kind === 'comic') return comicBody(item);
   if (item.kind === 'music') return { kind: 'music', foreign_id: item.foreign_id };
   if (item.kind === 'manga') return { kind: 'manga', provider: 'anilist', foreign_id: item.foreign_id };
+  // The server makes the id from the name.
+  if (item.kind === 'magazine') return { kind: 'magazine', name: item.title };
+  // The title only helps the server find it again; what's kept comes from Audiobookshelf.
+  if (item.kind === 'podcast') return { kind: 'podcast', provider: 'itunes', foreign_id: item.foreign_id, name: item.title };
   return { kind: 'game', provider: item.provider, foreign_id: item.foreign_id, platform: item.platform };
 }
 
@@ -227,6 +257,8 @@ function keyOf(item) {
   if (item.kind === 'comic') return `comic-${item.target}`;
   if (item.kind === 'music') return `music-${item.scope}-${item.foreign_id}`;
   if (item.kind === 'manga') return `manga-${item.foreign_id}`;
+  if (item.kind === 'magazine') return `magazine-${item.ask ? 'ask-' : ''}${item.foreign_id}`;
+  if (item.kind === 'podcast') return `podcast-${item.foreign_id}`;
   return `book-${item.provider}-${item.foreign_id}`;
 }
 
@@ -316,8 +348,11 @@ function ResultList({ items: found, heard, busy, reporting, setReporting, setNot
 }
 
 export default function Search({ isAdmin = false }) {
-  // Only kinds whose app is set up here can be searched for.
-  const allowed = searchKinds(useReadyKinds(), KINDS);
+  // Only kinds whose app is set up here can be searched for. YouTube
+  // channels aren't searched: they're asked for by address or name.
+  const ready = useReadyKinds();
+  const allowed = searchKinds(ready, KINDS);
+  const channels = ready.includes('youtube');
   const series = useSeries();
   // Book series go with a books-only search: they can take longer.
   const lookSeries = (words, ch) => {
@@ -434,11 +469,20 @@ export default function Search({ isAdmin = false }) {
   const heard = useLive(liveIds(display.flatMap((r) => r.results || [])));
   const listProps = { heard, busy, reporting, setReporting, setNotice, onRequest: request };
 
+  const asked = (said) => {
+    setNotice(said);
+    setError(null);
+    window.scrollTo?.({ top: 0 });
+  };
+
   if (allowed.length === 0) {
     return (
       <div className="space-y-4">
         <h1 className="text-2xl font-semibold leading-tight">{t('Search')}</h1>
-        <p className="card max-w-2xl text-sm text-zinc-400">{isAdmin ? NOTHING_SET_UP.admin : NOTHING_SET_UP.user}</p>
+        {notice && <p role="status" className="text-sm text-emerald-400">{notice}</p>}
+        {channels ? <AskForChannel onDone={asked} /> : (
+          <p className="card max-w-2xl text-sm text-zinc-400">{isAdmin ? NOTHING_SET_UP.admin : NOTHING_SET_UP.user}</p>
+        )}
       </div>
     );
   }
@@ -503,8 +547,9 @@ export default function Search({ isAdmin = false }) {
           );
         })}
         {booksOnly && live.done && (
-          <div className="mt-4"><AskForBook words={settled} onDone={(said) => { setNotice(said); setError(null); window.scrollTo?.({ top: 0 }); }} /></div>
+          <div className="mt-4"><AskForBook words={settled} onDone={asked} /></div>
         )}
+        {channels && !settled && <div className="mt-4"><AskForChannel onDone={asked} /></div>}
       </div>
     </div>
   );

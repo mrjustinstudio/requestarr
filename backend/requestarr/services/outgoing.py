@@ -77,6 +77,7 @@ SAME_AS = {
     "problem_cant_fix": "problem_fixed",
     "request_removed": "request_failed",
     "better_not_found": "better_ready",
+    "subtitles_not_found": "request_ready",
 }
 # The words in a target's footer for each alert.
 LABEL = {**EVENTS, "test": "Test alert"}
@@ -88,7 +89,7 @@ PLACEHOLDERS: dict[str, str] = {
     "message": keep("The rest of the alert"),
     "link": keep("The Requestarr page it's about (needs the website address on Settings > Email)"),
     "image": keep("The poster's address, when there is one"),
-    "kind": keep("movie, tv, book, game, comic, music or manga"),
+    "kind": keep("movie, tv, book, game, comic, music, manga, magazine, podcast, youtube or subtitles"),
     "media_title": keep("The title"),
     "year": keep("The year"),
     "status": keep("Where the request is: pending, approved, downloading, available..."),

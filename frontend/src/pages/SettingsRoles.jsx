@@ -24,7 +24,7 @@ const ADMIN_SWITCHES = [
   ['settings', N('Change Connections, Requests, Email and Webhooks in Settings')],
 ];
 const ALL_SWITCHES = [...SWITCHES, ...ADMIN_SWITCHES];
-const ASK_KINDS = labels({ movie: N('Movies'), tv: N('TV'), book: N('Books'), game: N('Games'), comic: N('Comics'), music: N('Music'), manga: N('Manga') });
+const ASK_KINDS = labels({ movie: N('Movies'), tv: N('TV'), book: N('Books'), game: N('Games'), comic: N('Comics'), music: N('Music'), manga: N('Manga'), magazine: N('Magazines'), podcast: N('Podcasts'), youtube: N('YouTube channels'), subtitles: N('Subtitles') });
 
 // The card's choices as the API takes them.
 function draftOf(role) {
@@ -34,6 +34,7 @@ function draftOf(role) {
     auto_kinds: role.auto_kinds,
     auto_4k_kinds: role.auto_4k_kinds || [],
     four_k: !!role.four_k,
+    hide_explicit: !!role.hide_explicit,
     limits: Object.fromEntries(KINDS.map((k) => [k, fromLimit(role.limits[k])])),
     ...Object.fromEntries(ALL_SWITCHES.map(([k]) => [k, !!role[k]])),
   };
@@ -159,6 +160,19 @@ function RoleCard({ role, offered, offered4k = [], onSaved, onRemoved }) {
               </label>
             ))}
           </div>
+        </fieldset>
+      )}
+      {asks.includes('podcast') && (
+        <fieldset className="space-y-1">
+          <legend className="text-xs text-zinc-400">{ASK_KINDS.podcast}</legend>
+          <label className="flex min-h-9 cursor-pointer items-center gap-3 text-sm">
+            <input type="checkbox" className="size-5 shrink-0 accent-amber-400" checked={draft.hide_explicit}
+              aria-label={`${t('Hide explicit podcasts')} (${role.name})`} onChange={(e) => set({ hide_explicit: e.target.checked })} />
+            {t('Hide explicit podcasts')}
+          </label>
+          <p className="text-xs text-zinc-400">
+            {t("Uses the podcast's own label. Many ordinary shows are marked explicit for swearing.")}
+          </p>
         </fieldset>
       )}
       <fieldset className="space-y-1">

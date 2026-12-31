@@ -29,7 +29,7 @@ body:
     attributes:
       label: Requestarr version
       description: "System > Status shows it under About, or use the image tag you run."
-      placeholder: "0.10.0-beta.1"
+      placeholder: "0.10.0-beta.2"
     validations:
       required: true
   - type: dropdown

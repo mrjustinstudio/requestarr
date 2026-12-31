@@ -31,7 +31,32 @@ KIND_COMIC = "comic"
 KIND_MUSIC = "music"
 # A whole series from AniList (services/manga.py), through Bindarr.
 KIND_MANGA = "manga"
-KINDS = (KIND_MOVIE, KIND_TV, KIND_BOOK, KIND_GAME, KIND_COMIC, KIND_MUSIC, KIND_MANGA)
+# A magazine asked for by its name (services/magazines.py), through Bindarr:
+# its new issues.
+KIND_MAGAZINE = "magazine"
+# A podcast from Apple's directory (services/podcasts.py), through
+# Audiobookshelf: its episodes, new ones as they come.
+KIND_PODCAST = "podcast"
+# A YouTube channel, by hand (services/youtube.py): an admin adds it in
+# Pinchflat and marks it done.
+KIND_YOUTUBE = "youtube"
+# Subtitles for a movie or an episode on the server, through Bazarr
+# (services/subtitles.py): a language that's missing, or one that's wrong
+# or out of sync.
+KIND_SUBTITLES = "subtitles"
+KINDS = (
+    KIND_MOVIE,
+    KIND_TV,
+    KIND_BOOK,
+    KIND_GAME,
+    KIND_COMIC,
+    KIND_MUSIC,
+    KIND_MANGA,
+    KIND_MAGAZINE,
+    KIND_PODCAST,
+    KIND_YOUTUBE,
+    KIND_SUBTITLES,
+)
 # The kinds that can be asked for in 4K.
 KINDS_4K = (KIND_MOVIE, KIND_TV)
 
@@ -123,10 +148,10 @@ class Role(Base):
     name_key: Mapped[str] = mapped_column(String(40), unique=True)
     # The kinds it can search for and ask for, comma-separated (others are
     # hidden, not only refused).
-    kinds: Mapped[str] = mapped_column(String(64), default=",".join(KINDS))
+    kinds: Mapped[str] = mapped_column(String(128), default=",".join(KINDS))
     # The kinds whose requests approve themselves, for profiles that don't
     # pick their own.
-    auto_kinds: Mapped[str] = mapped_column(String(64), default="")
+    auto_kinds: Mapped[str] = mapped_column(String(128), default="")
     # Request limits per kind for its profiles, over the server's window.
     # None follows the server default; a profile's own limit wins.
     limit_movie: Mapped[int | None] = mapped_column(Integer, default=None)
@@ -136,6 +161,10 @@ class Role(Base):
     limit_comic: Mapped[int | None] = mapped_column(Integer, default=None)
     limit_music: Mapped[int | None] = mapped_column(Integer, default=None)
     limit_manga: Mapped[int | None] = mapped_column(Integer, default=None)
+    limit_magazine: Mapped[int | None] = mapped_column(Integer, default=None)
+    limit_podcast: Mapped[int | None] = mapped_column(Integer, default=None)
+    limit_youtube: Mapped[int | None] = mapped_column(Integer, default=None)
+    limit_subtitles: Mapped[int | None] = mapped_column(Integer, default=None)
     # Approves, declines and changes everyone's requests (Approvals).
     can_approve: Mapped[bool] = mapped_column(Boolean, default=False)
     # Sees everyone's requests on My requests, and who asked.
@@ -159,6 +188,9 @@ class Role(Base):
     # Picks the Radarr or Sonarr, quality profile and folder when asking
     # (admins and request managers always can).
     can_advanced: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # Podcasts their own label marks explicit aren't shown or asked for. A
+    # limit, not a right: admins never have it (User.hides_explicit_podcasts).
+    hide_explicit_podcasts: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(timezone=True), default=utcnow)
 
     @property
@@ -249,7 +281,7 @@ class User(Base):
     auto_approve: Mapped[bool] = mapped_column(Boolean, default=False)
     # The kinds this profile's requests approve themselves for,
     # comma-separated ("" for none). None follows its role.
-    auto_approve_kinds: Mapped[str | None] = mapped_column(String(64), default=None)
+    auto_approve_kinds: Mapped[str | None] = mapped_column(String(128), default=None)
     # Bumped whenever the password changes, which signs out every other
     # session of this profile.
     session_epoch: Mapped[int] = mapped_column(Integer, default=new_epoch)
@@ -266,6 +298,10 @@ class User(Base):
     limit_comic: Mapped[int | None] = mapped_column(Integer, default=None)
     limit_music: Mapped[int | None] = mapped_column(Integer, default=None)
     limit_manga: Mapped[int | None] = mapped_column(Integer, default=None)
+    limit_magazine: Mapped[int | None] = mapped_column(Integer, default=None)
+    limit_podcast: Mapped[int | None] = mapped_column(Integer, default=None)
+    limit_youtube: Mapped[int | None] = mapped_column(Integer, default=None)
+    limit_subtitles: Mapped[int | None] = mapped_column(Integer, default=None)
     # Email alerts: each person sets their own address and which alerts
     # they want (comma-separated events; None = all of theirs).
     email: Mapped[str | None] = mapped_column(String(255), default=None)
@@ -308,6 +344,11 @@ class User(Base):
     def can_manage(self) -> bool:
         """Can approve, decline and change everyone's requests."""
         return self.can("approve")
+
+    @property
+    def hides_explicit_podcasts(self) -> bool:
+        """Its role hides podcasts marked explicit (never an admin's)."""
+        return not self.is_admin and self.role_ref is not None and bool(self.role_ref.hide_explicit_podcasts)
 
     @property
     def picks_where(self) -> bool:
@@ -459,6 +500,8 @@ class MediaRequest(Base):
     episodes: Mapped[str | None] = mapped_column(Text, default=None)
     # Movies and TV: asked for in 4K (it goes to a 4K Radarr or Sonarr).
     is_4k: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # Podcasts: its own label marks it explicit (Apple's directory says so).
+    explicit: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     # The Radarr or Sonarr it was sent to (ArrServer). None until it's sent,
     # or once that server is removed: then it's the default one.
     server_id: Mapped[int | None] = mapped_column(

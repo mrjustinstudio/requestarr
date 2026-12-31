@@ -7,7 +7,8 @@ import Avatar from '../components/Avatar.jsx';
 import FormatChoice from '../components/FormatChoice.jsx';
 import { THEME_CHOICES, THEME_EVENT, THEME_KEY, setThemeChoice, themeChoice } from '../theme.js';
 import { PICTURES } from '../avatars.js';
-import { KIND_LABEL, describeLimit } from '../kinds.js';
+import { KIND_LABEL, describeLimit, kindsShown } from '../kinds.js';
+import { useReadyKinds } from '../setUp.js';
 import { TMDB_NOTICE, TmdbLogo } from '../components/TmdbCredit.jsx';
 import { startPlex, usePlexReturn } from '../plexSignIn.js';
 import { withBase } from '../base.js';
@@ -724,6 +725,7 @@ function DeleteProfile({ onDeleted, hasPassword = true }) {
 // What's left of each request limit (it used to be on the first page).
 function MyLimits({ onLoaded }) {
   const [limits, setLimits] = useState(null);
+  const shown = kindsShown(useReadyKinds());
   useEffect(() => {
     let live = true;
     api('/requests/limits')
@@ -739,7 +741,7 @@ function MyLimits({ onLoaded }) {
     <div className="card max-w-xl">
       <h2 className="mb-3 text-lg font-medium">{t('My request limits')}</h2>
       <ul className="space-y-1 text-sm">
-        {limits.map((row) => (
+        {limits.filter((row) => shown.includes(row.kind)).map((row) => (
           <li key={row.kind} className="flex justify-between gap-4">
             <span className="text-zinc-300">{KIND_LABEL[row.kind]}</span>
             <span className="text-right text-zinc-400">{describeLimit(row)}</span>

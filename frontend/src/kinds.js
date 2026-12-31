@@ -2,7 +2,11 @@ import { N, labels, t } from './i18n.js';
 import { dateTimeText } from './dates.js';
 import { albumPath, artistPath } from './music.js';
 
-export const KINDS = ['movie', 'tv', 'book', 'game', 'comic', 'music', 'manga'];
+export const KINDS = ['movie', 'tv', 'book', 'game', 'comic', 'music', 'manga', 'magazine', 'podcast', 'youtube', 'subtitles'];
+
+// The kinds a page lists: Subtitles only once Bazarr is connected (``ready``
+// is useReadyKinds()). Saving still sends every kind, so nothing is lost.
+export const kindsShown = (ready) => KINDS.filter((k) => k !== 'subtitles' || (ready || []).includes('subtitles'));
 
 export const KIND_LABEL = labels({
   movie: N('Movies'),
@@ -12,6 +16,10 @@ export const KIND_LABEL = labels({
   comic: N('Comics'),
   music: N('Music'),
   manga: N('Manga'),
+  magazine: N('Magazines'),
+  podcast: N('Podcasts'),
+  youtube: N('YouTube channels'),
+  subtitles: N('Subtitles'),
 });
 
 // Number inputs: blank means "no number" (null), anything else a whole number.
@@ -66,9 +74,16 @@ export const canTick = (x) => x.state === 'none' || Boolean(x.joinable);
 export const JOIN_HINT = N("Ticking one someone already asked for adds you to it, so you're told when it's ready.");
 
 // Where a movie's, show's, book's, comic's, artist's or album's own page is,
-// or null (games and manga have none). Requests keep only a show's TVDB number; its
+// or null (games, manga, magazines, podcasts and YouTube channels have none;
+// subtitles open their movie's or show's). Requests keep only a show's TVDB number; its
 // page opens from that. A music request is always an album.
 export function titlePath(item) {
+  if (item.kind === 'subtitles' && item.subtitles) {
+    const s = item.subtitles;
+    if (s.media === 'movie' && s.tmdb_id) return `/title/movie/${s.tmdb_id}`;
+    if (s.media === 'episode' && s.tvdb_id) return `/title/tvdb/${s.tvdb_id}`;
+    return null;
+  }
   if (item.kind === 'movie' && item.tmdb_id) return `/title/movie/${item.tmdb_id}`;
   if (item.kind === 'tv' && item.tmdb_id) return `/title/tv/${item.tmdb_id}`;
   if (item.kind === 'tv' && item.tvdb_id) return `/title/tvdb/${item.tvdb_id}`;

@@ -5,6 +5,8 @@ import StatusBadge from './StatusBadge.jsx';
 import { t, tp } from '../i18n.js';
 import { dateText } from '../dates.js';
 import { LoadingLines } from './PageStates.jsx';
+import { AskSubtitles, SubtitlesLine } from './Subtitles.jsx';
+import { subtitlesNotice, useSubtitlesOn } from '../subtitles.js';
 
 // "Mar 8, 2009" from "2009-03-08", without moving a day for time zones.
 function airDay(day) {
@@ -23,6 +25,11 @@ export default function Episodes({ item, onAsked }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
+  // Subtitles through Bazarr: each episode's languages, read on their own
+  // so the season never waits on Bazarr; the episode being asked about.
+  const subtitlesOn = useSubtitlesOn();
+  const [subs, setSubs] = useState(null);
+  const [asking, setAsking] = useState(null);
 
   const fetchSeason = useCallback(
     (n) => api(`/title/tvdb/${item.tvdb_id}/season/${n}${item.tmdb_id ? `?tmdb_id=${item.tmdb_id}` : ''}`),
@@ -41,11 +48,26 @@ export default function Episodes({ item, onAsked }) {
     };
   }, [season, fetchSeason]);
 
+  // Only a season with episodes on the server: Bazarr has nothing else.
+  const seasonOn = (item.seasons || []).some((s) => s.number === season && s.state && s.state !== 'none');
+  useEffect(() => {
+    if (season === null || !subtitlesOn || !seasonOn || !item.tvdb_id) return undefined;
+    let live = true;
+    api(`/subtitles/tv/${item.tvdb_id}/season/${season}`)
+      .then((got) => live && setSubs(got?.episodes || null))
+      .catch(() => live && setSubs(null));
+    return () => {
+      live = false;
+    };
+  }, [season, subtitlesOn, seasonOn, item.tvdb_id]);
+
   // Another season starts empty; the same one again closes it.
   const choose = (n) => {
     setPage(null);
     setPicked([]);
     setError(null);
+    setSubs(null);
+    setAsking(null);
     setSeason(season === n ? null : n);
   };
 
@@ -60,6 +82,24 @@ export default function Episodes({ item, onAsked }) {
       setPicked([]);
       if (season !== null) setPage(await fetchSeason(season));
       onAsked?.();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const askSubtitles = async (episode, { language, problem }) => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const req = await api('/requests', {
+        method: 'POST',
+        body: { kind: 'subtitles', tvdb_id: item.tvdb_id, subtitles: { media: 'episode', season, episode, language, problem } },
+      });
+      setAsking(null);
+      setNotice(subtitlesNotice(req));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -101,13 +141,32 @@ export default function Episodes({ item, onAsked }) {
           ) : (
             <ul className="divide-y divide-zinc-800 rounded-md border border-zinc-800" aria-label={t('Season {n} episodes', { n: season })}>
               {page.episodes.map((e) => (
-                <li key={e.episode} className="flex items-center gap-3 px-3 py-2">
+                <li key={e.episode} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
                   <input type="checkbox" disabled={!tickable(e) || busy} checked={picked.includes(e.episode)}
                     onChange={() => toggle(e.episode)} aria-label={e.title ? t('Episode {n}: {title}', { n: e.episode, title: e.title }) : t('Episode {n}: no title yet', { n: e.episode })} />
                   <span className="w-6 shrink-0 text-right text-sm tabular-nums text-zinc-400">{e.episode}</span>
                   <span className="min-w-0 flex-1 truncate text-sm">{e.title || t('Episode {n}', { n: e.episode })}</span>
                   {e.air_date && <span className="hidden shrink-0 text-xs text-zinc-500 sm:inline">{airDay(e.air_date)}</span>}
                   <StatusBadge kind="tv" badge={e.badge} className="shrink-0" />
+                  {subs?.[e.episode] && (
+                    <div className="basis-full space-y-2 pl-[3.25rem]">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <SubtitlesLine info={subs[e.episode]} none />
+                        {asking !== e.episode && (
+                          <button type="button" className="text-xs text-amber-300 underline" disabled={busy}
+                            aria-label={t('Ask about subtitles for episode {n}', { n: e.episode })}
+                            onClick={() => { setAsking(e.episode); setNotice(null); }}>
+                            {t('Ask about subtitles')}
+                          </button>
+                        )}
+                      </div>
+                      {asking === e.episode && (
+                        <AskSubtitles have={subs[e.episode].have} missing={subs[e.episode].missing} busy={busy}
+                          label={t('Ask for subtitles for episode {n}', { n: e.episode })}
+                          onSend={(ask) => askSubtitles(e.episode, ask)} onCancel={() => setAsking(null)} />
+                      )}
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>

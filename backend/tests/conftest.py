@@ -29,6 +29,7 @@ from requestarr.services import (  # noqa: E402
     progress,
     reach,
     search_cache,
+    subtitles,
 )
 
 # Real installs use 600,000 rounds; tests don't need to wait for them.
@@ -62,6 +63,9 @@ def fresh_db():
     listenbrainz.forget()
     listenbrainz.TRANSPORT = httpx.MockTransport(lambda r: httpx.Response(503))
     music.forget_held()
+    # Bazarr's answers: forgotten, and its background work done at once.
+    subtitles.forget()
+    subtitles.LATER = lambda work: work()
     # Sign-ins whose "last used" waits for a quiet database.
     sessions._retry_at.clear()
     Base.metadata.drop_all(engine)

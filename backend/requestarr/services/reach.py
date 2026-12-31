@@ -159,7 +159,7 @@ def apps(db) -> list[dict]:
     for service in config.SERVERS:
         for s in config.servers(db, service):
             add(service, s["id"], s["name"], s.get("url"), s.get("api_key"))
-    for service in ("bindarr", "arcadarr"):
+    for service in ("bindarr", "arcadarr", "audiobookshelf", "bazarr"):
         cfg = config.get_config(db, service)
         add(service, None, service.title(), cfg.get("url"), cfg.get("api_key"))
     return out

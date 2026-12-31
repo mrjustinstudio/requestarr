@@ -25,7 +25,9 @@ def my_searches(user: User = Depends(current_user), db: Session = Depends(get_se
 
 class Settled(BaseModel):
     # "all": every kind at once (no filter picked).
-    kind: Literal["movie", "tv", "book", "game", "comic", "music", "manga", "person", "all"]
+    kind: Literal[
+        "movie", "tv", "book", "game", "comic", "music", "manga", "magazine", "podcast", "person", "all"
+    ]
     q: str = Field(min_length=1, max_length=200)
     platform: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
     found: int = Field(ge=0, le=10000)

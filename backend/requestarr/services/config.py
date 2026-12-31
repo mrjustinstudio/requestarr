@@ -1,5 +1,5 @@
-"""Where Radarr, Sonarr, Lidarr, Bindarr and Arcadarr are and how requests
-are added to them. The API key is stored but never sent back to the browser: pages
+"""Where Radarr, Sonarr, Lidarr, Bindarr, Arcadarr and Audiobookshelf are
+and how requests are added to them. The API key is stored but never sent back to the browser: pages
 only learn whether one is set.
 
 There can be several Radarr, Sonarr and Lidarr servers (the arr_servers
@@ -8,7 +8,9 @@ default 4K one; ``get_config(db, "radarr")`` is the default one that isn't
 4K. They also need a folder and quality profile (Lidarr a metadata
 profile too). Bindarr and
 Arcadarr choose those themselves (per format and per platform), so they only
-need an address and key, and there's one of each (the settings table)."""
+need an address and key, and there's one of each (the settings table).
+Audiobookshelf (podcasts) needs its podcast library and folder picked, and
+keeps each requested podcast's newest ``keep_episodes`` episodes (0: all)."""
 
 from __future__ import annotations
 
@@ -20,10 +22,18 @@ from sqlalchemy.orm import Session
 
 from ..models import KIND_MOVIE, KIND_MUSIC, KIND_TV, ArrServer, MediaRequest, Setting
 from ..saving import put_setting
-from .arr import Arcadarr, ArrError, Bindarr, Lidarr, Radarr, Sonarr
+from .arr import Arcadarr, ArrError, Audiobookshelf, Bazarr, Bindarr, Lidarr, Radarr, Sonarr
 from .words import say, tr
 
-SERVICES = ("radarr", "sonarr", "lidarr", "bindarr", "arcadarr")
+SERVICES = ("radarr", "sonarr", "lidarr", "bindarr", "arcadarr", "audiobookshelf", "bazarr")
+# The apps that can send a webhook to start a check (Audiobookshelf and
+# Bazarr can't).
+HOOKED = ("radarr", "sonarr", "lidarr", "bindarr", "arcadarr")
+# The apps the request check asks about what was sent to them. Bazarr's
+# subtitle requests are followed by services/subtitles.py instead.
+CHECKED = tuple(s for s in SERVICES if s != "bazarr")
+# Episodes of each requested podcast Audiobookshelf keeps, until changed.
+KEEP_EPISODES = 10
 # The profile names are kept only to show on the Settings page.
 FIELDS = (
     "url",
@@ -69,6 +79,19 @@ SERVICE_FIELDS = {
     ),
     "bindarr": ("url", "api_key"),
     "arcadarr": ("url", "api_key"),
+    # Subtitles of what its Radarr and Sonarr have (services/subtitles.py).
+    "bazarr": ("url", "api_key"),
+    # Podcasts: which library and folder they go to (the names are kept
+    # only to show on the Settings page), and how many episodes are kept.
+    "audiobookshelf": (
+        "url",
+        "api_key",
+        "library_id",
+        "library_name",
+        "folder_id",
+        "folder_path",
+        "keep_episodes",
+    ),
 }
 # Services that need a folder and quality profile picked. These can have
 # several servers.
@@ -79,7 +102,15 @@ ROUTED = ("radarr", "sonarr")
 SERVICE_OF = {KIND_MOVIE: "radarr", KIND_TV: "sonarr", KIND_MUSIC: "lidarr"}
 NAMES = {"radarr": "Radarr", "sonarr": "Sonarr", "lidarr": "Lidarr"}
 AVAILABILITY = ("announced", "inCinemas", "released")
-CLIENTS = {"radarr": Radarr, "sonarr": Sonarr, "lidarr": Lidarr, "bindarr": Bindarr, "arcadarr": Arcadarr}
+CLIENTS = {
+    "radarr": Radarr,
+    "sonarr": Sonarr,
+    "lidarr": Lidarr,
+    "bindarr": Bindarr,
+    "arcadarr": Arcadarr,
+    "audiobookshelf": Audiobookshelf,
+    "bazarr": Bazarr,
+}
 
 # Tests swap in a fake Radarr/Sonarr here.
 TRANSPORT: httpx.BaseTransport | None = None
@@ -180,7 +211,7 @@ def get_config(db: Session, service: str) -> dict:
     for field in SERVICE_FIELDS[service]:
         row = db.get(Setting, _key(service, field))
         out[field] = row.value if row and row.value != "" else None
-    for field in ("quality_profile_id", "anime_quality_profile_id", "metadata_profile_id"):
+    for field in ("quality_profile_id", "anime_quality_profile_id", "metadata_profile_id", "keep_episodes"):
         if out.get(field) is not None:
             try:
                 out[field] = int(out[field])
@@ -206,9 +237,12 @@ def public_server(cfg: dict) -> dict:
 
 def is_ready(cfg: dict) -> bool:
     """Connected and, for Radarr, Sonarr and Lidarr, with a folder and
-    profile picked (Lidarr: a metadata profile too)."""
+    profile picked (Lidarr: a metadata profile too; Audiobookshelf: its
+    podcast library and folder)."""
     if not (cfg.get("url") and cfg.get("api_key")):
         return False
+    if "library_id" in cfg:
+        return bool(cfg.get("library_id") and cfg.get("folder_id"))
     if "metadata_profile_id" in cfg and not cfg.get("metadata_profile_id"):
         return False
     if "root_folder" in cfg:

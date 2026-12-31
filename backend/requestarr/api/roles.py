@@ -16,7 +16,9 @@ from ..services import config, requesting, roles
 
 router = APIRouter(prefix="/roles", tags=["roles"])
 
-Kind = Literal["movie", "tv", "book", "game", "comic", "music", "manga"]
+Kind = Literal[
+    "movie", "tv", "book", "game", "comic", "music", "manga", "magazine", "podcast", "youtube", "subtitles"
+]
 Limits = dict[Kind, Annotated[int, Field(ge=0, le=MAX_LIMIT)] | None]
 
 
@@ -40,6 +42,8 @@ class RoleChanges(BaseModel):
     four_k: bool | None = None
     # Picks the Radarr or Sonarr, quality profile and folder when asking.
     advanced: bool | None = None
+    # Podcasts marked explicit aren't shown or asked for (a limit, not a right).
+    hide_explicit: bool | None = None
 
 
 class NewRole(RoleChanges):

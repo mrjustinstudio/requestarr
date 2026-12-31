@@ -55,9 +55,11 @@ from ..models import (
     KIND_BOOK,
     KIND_COMIC,
     KIND_GAME,
+    KIND_MAGAZINE,
     KIND_MANGA,
     KIND_MOVIE,
     KIND_MUSIC,
+    KIND_PODCAST,
     KIND_TV,
     MEDIA_EMBY,
     MEDIA_JELLYFIN,
@@ -1064,6 +1066,10 @@ def request_link(req, badge: dict | None) -> dict | None:
             "artist": req.author,
             "year": req.year,
         }
+    if req.kind == KIND_PODCAST:
+        from . import podcasts
+
+        thing["item_id"] = podcasts.item_id(req)
     return link_for(req.kind, thing, formats=req.format_list)
 
 
@@ -1076,8 +1082,14 @@ def link_for(kind: str, thing: dict, *, formats: list[str] | None = None) -> dic
         )
     if kind == KIND_BOOK:
         return _app_link("bookend", book_verb(formats or []), "/search", {"q": thing.get("title")})
-    if kind in (KIND_COMIC, KIND_MANGA):
+    if kind in (KIND_COMIC, KIND_MANGA, KIND_MAGAZINE):
         return _app_link("bookend", "read", "/search", {"q": thing.get("title")})
+    if kind == KIND_PODCAST:
+        # Bookend's page for an Audiobookshelf podcast is by its id there.
+        item = thing.get("item_id")
+        if isinstance(item, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", item):
+            return _app_link("bookend", "listen", f"/podcasts/show/{item}", {})
+        return _app_link("bookend", "listen", "/podcasts", {})
     if kind == KIND_GAME:
         return _app_link(
             "arcadarr", "open", "/games", {"platform": thing.get("platform"), "q": thing.get("title")}

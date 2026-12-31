@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { KINDS, KIND_LABEL, fromLimit, toLimit } from '../kinds.js';
+import { KINDS, KIND_LABEL, fromLimit, kindsShown, toLimit } from '../kinds.js';
+import { useReadyKinds } from '../setUp.js';
 import { N, labels, t, tp } from '../i18n.js';
 import { useConfirm } from '../confirm.js';
 import { LoadingLines } from '../components/PageStates.jsx';
 
 // A profile is an admin or has one of the roles on Settings, Roles.
 const ADMIN = 'admin';
-const KIND_WORD = labels({ movie: N('movies'), tv: N('TV'), book: N('books'), game: N('games'), comic: N('comics'), music: N('music'), manga: N('manga') });
+const KIND_WORD = labels({ movie: N('movies'), tv: N('TV'), book: N('books'), game: N('games'), comic: N('comics'), music: N('music'), manga: N('manga'), magazine: N('magazines'), podcast: N('podcasts'), youtube: N('YouTube channels'), subtitles: N('subtitles') });
 
 function roleValue(u) {
   return u.is_admin ? ADMIN : String(u.role_id ?? '');
@@ -49,6 +50,7 @@ function RoleSelect({ value, roles, onChange, label, describedBy, canAdmin = tru
 
 // Which kinds approve themselves for this profile.
 function AutoKinds({ value, onChange, name, disabled = false }) {
+  const shown = kindsShown(useReadyKinds());
   return (
     <fieldset className="flex flex-wrap gap-x-4 gap-y-1 text-sm" disabled={disabled}>
       <legend className="mb-1 text-xs text-zinc-400">
@@ -56,7 +58,7 @@ function AutoKinds({ value, onChange, name, disabled = false }) {
           ? t('Approved without asking {forName}', { forName: <span className="sr-only">{t('for {name}', { name })}</span> })
           : t('Approved without asking')}
       </legend>
-      {KINDS.map((k) => (
+      {shown.map((k) => (
         <label key={k} className="flex items-center gap-2">
           <input type="checkbox" checked={value.includes(k)}
             onChange={(e) => onChange(e.target.checked ? KINDS.filter((x) => x === k || value.includes(x)) : value.filter((x) => x !== k))} />
@@ -123,6 +125,7 @@ function NewProfile({ roles, canAdmin, onMade }) {
 function LimitsEditor({ u, onSaved, onError }) {
   const [values, setValues] = useState(() => Object.fromEntries(KINDS.map((k) => [k, fromLimit(u.limits[k])])));
   const [busy, setBusy] = useState(false);
+  const shown = kindsShown(useReadyKinds());
 
   const save = async () => {
     const limits = Object.fromEntries(KINDS.map((k) => [k, toLimit(values[k])]));
@@ -149,7 +152,7 @@ function LimitsEditor({ u, onSaved, onError }) {
           : t("Blank follows the role, then the Requests settings. 0 means {name} can't request that kind. Admins have no limit.", { name: u.username })}
       </p>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {KINDS.map((k) => (
+        {shown.map((k) => (
           <label key={k} className="space-y-1">
             <span className="block text-xs text-zinc-400">{KIND_LABEL[k]}</span>
             <input className="field" inputMode="numeric" aria-label={t('{kind} limit for {name}', { kind: KIND_LABEL[k], name: u.username })}
@@ -163,8 +166,8 @@ function LimitsEditor({ u, onSaved, onError }) {
   );
 }
 
-function ownLimits(u) {
-  const parts = KINDS.filter((k) => u.limits[k] !== null).map((k) => `${KIND_LABEL[k].toLowerCase()} ${u.limits[k]}`);
+function ownLimits(u, shown) {
+  const parts = shown.filter((k) => u.limits[k] !== null).map((k) => `${KIND_LABEL[k].toLowerCase()} ${u.limits[k]}`);
   return parts.length ? ` · ${t('own limits: {limits}', { limits: parts.join(', ') })}` : '';
 }
 
@@ -173,6 +176,7 @@ function ownLimits(u) {
 const needsPassword = (u) => u.has_password === false && !(u.media || []).length;
 
 function Row({ u, me, roles, onChange, onError }) {
+  const shownKinds = kindsShown(useReadyKinds());
   const ask = useConfirm();
   // Someone who manages profiles but isn't an admin only looks at admins'
   // profiles and their own.
@@ -247,7 +251,7 @@ function Row({ u, me, roles, onChange, onError }) {
             {needsPassword(u)
               ? ` · ${t('needs a first password')}`
               : u.must_change_password && ` · ${t('has to choose a password')}`}
-            {!u.is_admin && ownLimits(u)}
+            {!u.is_admin && ownLimits(u, shownKinds)}
           </div>
         </div>
         {!locked && <div className="flex flex-wrap justify-end gap-2">

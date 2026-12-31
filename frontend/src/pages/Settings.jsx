@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, Route, Routes, useLocation, useMatch } from 'react-router';
 import ArrowRight from 'lucide-react/icons/arrow-right';
 import { api } from '../api.js';
-import { KINDS, KIND_LABEL, fromLimit, toLimit } from '../kinds.js';
+import { KINDS, KIND_LABEL, fromLimit, kindsShown, toLimit } from '../kinds.js';
 import { useEvenCards } from '../evenCards.js';
 import ServiceCard, { CardBody, CardHead, HIDDEN, NotSetUp, SERVICES, SavedList, ServerCards } from './Connections.jsx';
 import EditDialog, { FieldGroup } from '../components/EditDialog.jsx';
@@ -16,7 +16,7 @@ import RoutingCard from './SettingsRouting.jsx';
 import FormatChoice from '../components/FormatChoice.jsx';
 import { NotAllowed, NotFound, LoadingLines } from '../components/PageStates.jsx';
 import { withBase } from '../base.js';
-import { useRefreshSetUp } from '../setUp.js';
+import { useReadyKinds, useRefreshSetUp } from '../setUp.js';
 import { byName, languageName, regionName } from '../place.js';
 import { N, labels, midSentence, t, timeOfDay, tp } from '../i18n.js';
 import { dateText, whenText, whenTime } from '../dates.js';
@@ -209,6 +209,7 @@ function ConnectionsSection() {
             <PlaceCard />
             <PhotosCard />
             <LinksCard />
+            <YouTubeCard />
           </>
         )}
       </div>
@@ -285,7 +286,85 @@ function LinksCard() {
   );
 }
 
-const APP_NAME = { radarr: 'Radarr', sonarr: 'Sonarr', lidarr: 'Lidarr', bindarr: 'Bindarr', arcadarr: 'Arcadarr' };
+// YouTube channels: off unless turned on. Nothing adds them: a person adds
+// each one by hand (in Pinchflat, say), then presses Mark done. Pinchflat's
+// address is optional, for an "Open Pinchflat" link on approved requests.
+const youtubeOf = (r) => ({ on: !!r.on, pinchflat: r.pinchflat || '' });
+
+function YouTubeCard() {
+  const [saved, setSaved] = useState(null);
+  const [form, setForm] = useState(null);
+  const [error, setError] = useState(null);
+  const refreshSetUp = useRefreshSetUp();
+
+  useEffect(() => {
+    api('/settings/youtube')
+      .then((r) => {
+        setSaved(youtubeOf(r));
+        setForm(youtubeOf(r));
+      })
+      .catch((err) => setError(err.message));
+  }, []);
+
+  const { formProps } = useSettingsForm('youtube', {
+    dirty: !!form && !same(form, saved),
+    save: async () => {
+      setError(null);
+      try {
+        const r = youtubeOf(await api('/settings/youtube', { method: 'PUT', body: form }));
+        setSaved(r);
+        setForm(r);
+        // Search, roles and Approvals offer YouTube channels at once.
+        refreshSetUp();
+      } catch (err) {
+        setError(err.message);
+        throw err;
+      }
+    },
+    discard: () => {
+      setForm(saved);
+      setError(null);
+    },
+  });
+
+  return (
+    <form className="card flex flex-col gap-3" aria-label={t('YouTube channels')} {...formProps}>
+      <CardHead title={t('YouTube channels')}>
+        {t("People ask for a channel on Search. Nothing adds it for you: someone adds each channel by hand, in Pinchflat or another tool, then presses Mark done on Approvals. Requestarr never talks to YouTube or Pinchflat.")}
+      </CardHead>
+      <CardBody>
+        {form && (
+          <>
+            <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm">
+              <input type="checkbox" className="size-5 accent-amber-400" checked={form.on}
+                onChange={(e) => setForm({ ...form, on: e.target.checked })} />
+              {t('Take requests for YouTube channels')}
+            </label>
+            <label className="block space-y-1 text-sm">
+              <span>{t('Pinchflat address (optional)')}</span>
+              <input className="field" placeholder="https://youtube.example.org" aria-describedby="youtube-pinchflat-about"
+                value={form.pinchflat} onChange={(e) => setForm({ ...form, pinchflat: e.target.value })} />
+            </label>
+            <p id="youtube-pinchflat-about" className="text-xs text-zinc-500">
+              {t('With it, approved channels get an Open Pinchflat link. Turning requests off keeps the ones already made.')}
+            </p>
+          </>
+        )}
+        {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
+      </CardBody>
+    </form>
+  );
+}
+
+const APP_NAME = {
+  radarr: 'Radarr',
+  sonarr: 'Sonarr',
+  lidarr: 'Lidarr',
+  bindarr: 'Bindarr',
+  arcadarr: 'Arcadarr',
+  audiobookshelf: 'Audiobookshelf',
+  bazarr: 'Bazarr',
+};
 const WHERE_HOOK = labels({
   radarr: N('Radarr: Settings, Connect, +, Webhook. Tick On Grab, On Import and On Upgrade, method POST.'),
   sonarr: N('Sonarr: Settings, Connect, +, Webhook. Tick On Grab, On Import and On Upgrade, method POST.'),
@@ -378,7 +457,8 @@ function TrackingCard() {
       {info && (
         <>
           <ul className="space-y-1 text-xs text-zinc-500">
-            {Object.keys(info.hooks).map((name) => <li key={name}>{lastLine(name, info.last[name])}</li>)}
+            {/* Every app is checked; only some can send webhooks (Audiobookshelf can't). */}
+            {(info.apps || Object.keys(info.hooks)).map((name) => <li key={name}>{lastLine(name, info.last[name])}</li>)}
           </ul>
           <div className="flex flex-wrap gap-2">
             <button className="btn" disabled={busy} onClick={checkNow}>{t('Check now')}</button>
@@ -418,6 +498,7 @@ function limitsForm(p) {
 }
 
 function LimitsForm() {
+  const shown = kindsShown(useReadyKinds());
   const [start, setStart] = useState(null);
   const [form, setForm] = useState(null);
   const [error, setError] = useState(null);
@@ -478,7 +559,7 @@ function LimitsForm() {
               onChange={(e) => setForm({ ...form, days: e.target.value })} />
             <span>{t('days')}</span>
           </label>
-          {KINDS.map((k) => (
+          {shown.map((k) => (
             <label key={k} className="flex items-center gap-3 text-sm">
               <span className="w-28">{KIND_LABEL[k]}</span>
               <input className="field w-24" inputMode="numeric" placeholder={t('No limit')} aria-label={t('{kind} limit', { kind: KIND_LABEL[k] })}

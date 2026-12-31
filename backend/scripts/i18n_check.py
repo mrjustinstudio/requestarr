@@ -20,7 +20,24 @@ from requestarr.services.words import LOCALES, keys_in_code  # noqa: E402
 
 
 def empty(key: str):
-    return {"one": "", "other": ""} if "|" in key else ""
+    """A word still to translate: empty, plurals too (D:/Code/translator
+    fills empty values, and an empty plural reads in English)."""
+    return ""
+
+
+def blank(value) -> bool:
+    """Nothing translated yet: missing, empty, or a plural with no form
+    filled in."""
+    if isinstance(value, dict):
+        return not any(value.values())
+    return not value
+
+
+def filled(value) -> bool:
+    """Translated: a text, or a plural with every form filled in."""
+    if isinstance(value, dict):
+        return bool(value) and all(isinstance(v, str) and v for v in value.values())
+    return bool(value)
 
 
 def main(argv: list[str]) -> int:
@@ -29,14 +46,15 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["--write"] and len(argv) == 2:
         path = LOCALES / f"{argv[1]}.json"
         old = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-        new = {k: old.get(k, empty(k)) for k in sorted(keys)}
+        # A plural with no form filled in becomes "" too.
+        new = {k: empty(k) if blank(old.get(k)) else old[k] for k in sorted(keys)}
         LOCALES.mkdir(exist_ok=True)
         path.write_text(json.dumps(new, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        print(f"Wrote {path.name}: {sum(1 for v in new.values() if not v or v == empty('a|b'))} still empty.")
+        print(f"Wrote {path.name}: {sum(1 for v in new.values() if not filled(v))} still empty.")
         return 0
     for path in sorted(LOCALES.glob("*.json")):
         have = json.loads(path.read_text(encoding="utf-8"))
-        missing = [k for k in keys if not have.get(k)]
+        missing = [k for k in keys if not filled(have.get(k))]
         stale = [k for k in have if k not in keys]
         print(f"{path.name}: {len(missing)} missing, {len(stale)} no longer used")
     return 0

@@ -57,7 +57,16 @@ def test_connecting_bindarr_and_arcadarr_needs_only_address_and_key(admin_client
     assert connect(admin_client, "arcadarr") == {"url": ARCADARR_URL, "api_key_set": True, "ready": True}
     services = admin_client.get("/api/settings/services").json()
     # Every app, and under "servers" each Radarr, Sonarr and Lidarr.
-    assert set(services) == {"radarr", "sonarr", "lidarr", "bindarr", "arcadarr", "servers"}
+    assert set(services) == {
+        "radarr",
+        "sonarr",
+        "lidarr",
+        "bindarr",
+        "arcadarr",
+        "audiobookshelf",
+        "bazarr",
+        "servers",
+    }
     assert services["servers"] == {"radarr": [], "sonarr": [], "lidarr": []}
     r = admin_client.post(
         "/api/settings/services/arcadarr/test", json={"url": ARCADARR_URL, "api_key": ARCADARR_KEY}

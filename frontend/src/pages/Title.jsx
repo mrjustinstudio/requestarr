@@ -13,6 +13,7 @@ import { onServer } from '../problems.js';
 import { betterNotice } from '../better.js';
 import { castLine, jobWords } from '../people.js';
 import Episodes from '../components/Episodes.jsx';
+import { MovieSubtitles } from '../components/Subtitles.jsx';
 import TmdbCredit from '../components/TmdbCredit.jsx';
 import StatusBadge, { BadgeProgress } from '../components/StatusBadge.jsx';
 import { liveCard, liveIds, livePlay, useLive } from '../badges.js';
@@ -478,6 +479,7 @@ function Details({ path }) {
         </div>
       </div>
       {trailer && <TrailerDialog title={item.title} url={item.trailer} onClose={() => setTrailer(false)} />}
+      {item.kind === 'movie' && item.state === 'available' && <MovieSubtitles tmdbId={item.tmdb_id} title={item.title} />}
       {item.kind === 'tv' && <Episodes item={item} onAsked={load} />}
       <WhereToWatch watch={item.where_to_watch} />
       <Cast cast={item.cast} badges={item.photo_badges !== false} />

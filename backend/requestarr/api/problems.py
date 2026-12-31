@@ -42,7 +42,7 @@ ProblemType = Literal[
     "discs",
     "other",
 ]
-Kind = Literal["movie", "tv", "book", "game", "comic", "music", "manga"]
+Kind = Literal["movie", "tv", "book", "game", "comic", "music", "manga", "magazine", "podcast"]
 
 
 class NewProblem(BaseModel):

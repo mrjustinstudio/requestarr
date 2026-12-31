@@ -133,6 +133,18 @@ SECTIONS = [
                 "Comic and manga searches go to the server's Bindarr, which asks ComicVine (comics) or AniList (anilist.co, manga) by the words searched; nothing about you is sent. Their covers come from ComicVine's and AniList's picture servers."
             ),
             keep(
+                "Magazines are asked for by name. Search only looks through the magazines the server's Bindarr already has, and asks nobody else. Once a request is approved, Bindarr looks for that magazine's issues by its name in the indexers the owner set up in it; nothing about you is sent."
+            ),
+            keep(
+                "Podcast searches go to the server's Audiobookshelf, which asks Apple's podcast directory (itunes.apple.com) by the words searched and your country; nothing else about you is sent. Their covers come from Apple's picture servers. Once a request is approved, Audiobookshelf reads the podcast's feed from where its maker publishes it, and downloads its episodes from there."
+            ),
+            keep(
+                "YouTube channels are asked for by their address or name. Requestarr checks the address looks like a YouTube channel's and never opens it, nor asks YouTube or Pinchflat anything; someone who runs the server adds the channel by hand. YouTube channels can be asked for only once an admin turns them on."
+            ),
+            keep(
+                "Subtitle languages come from the server's Bazarr, once an admin connects it. Asking for subtitles has Bazarr search the subtitle sites the owner set up in it, by the movie or episode; nothing about you is sent."
+            ),
+            keep(
                 "Discover's Popular albums ask ListenBrainz (listenbrainz.org) once a day for the albums most played on its site last week. Only Requestarr's name, version and website address (requestarr.app) go with it, nothing about you or the server (the owner can turn this off). Their covers come from the Cover Art Archive, as above."
             ),
             keep(

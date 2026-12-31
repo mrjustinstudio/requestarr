@@ -4,7 +4,7 @@
     "title": "Requestarr API",
     "summary": "Let other apps ask for games for people, and scripts and dashboards look after your Requestarr.",
     "description": "Requestarr lets people ask for movies, TV, books and games, and sends what an admin approves to\nRadarr, Sonarr, Bindarr and Arcadarr.\n\nThis API is for two kinds of callers:\n\n- **Apps that make requests for people**, like a game library site, with an app key.\n- **Scripts and dashboards**, like an uptime board or a nightly copy of the backups, with an admin key.\n\n## Apps that ask for people\n\nAn app can:\n\n- check its key and a person's user name,\n- ask for a game from Arcadarr's list for that person,\n- list that person's game requests and see where each one stands,\n- take back a request that is still waiting for approval.\n\n## Signing calls\n\n1. An admin makes a key for the app in Requestarr: Settings, Apps. Type the app's name and press\n   Make a key. The key starts with `rqa_` and is shown only once.\n2. Send the key on every call, in the `X-Api-Key` header.\n3. Say whose request it is in the `X-Requestarr-User` header: that person's Requestarr user\n   name, in any case. The request then counts as theirs, with their request limits and their\n   alerts.\n\nGood to know:\n\n- An app key opens only the `/api/service` routes.\n- Requests made through an app always wait for an admin to approve them in Requestarr, because\n  whoever holds the key can name anyone.\n- A person has to sign in to Requestarr once before an app can ask for them.\n- Call the API from your server, not from a web page: Requestarr turns down `POST` and `DELETE`\n  calls that a browser sends from another site.\n\n## Scripts and dashboards\n\n1. An admin makes a key in Requestarr: Settings, Apps. Type a name, pick **Admin key** and press\n   Make a key. The key starts with `rqa_` and is shown only once.\n2. Send it on every call, in the `X-Api-Key` header. No `X-Requestarr-User`: an admin key acts\n   as the admin who made it.\n\nGood to know:\n\n- An admin key can do what its admin can, except make or delete keys and restore a backup:\n  those need the admin signed in.\n- It stops working when its admin is turned off or stops being an admin, and goes when they're\n  deleted.\n- The admin routes listed here stay steady between versions. An admin key opens the other\n  admin routes too, but those change with the website and aren't promised.\n- Keep it as safe as a password: whoever holds it is an admin.\n\n## Errors\n\nErrors come back as JSON with a `detail` message written for people, ready to show as it is:\n\n```json\n{\"detail\": \"That app key isn't right. An admin makes one in Requestarr's Settings, under Apps.\"}\n```\n",
-    "version": "0.10.0-beta.1"
+    "version": "0.10.0-beta.2"
   },
   "servers": [
     {
@@ -178,7 +178,7 @@
           "requests"
         ],
         "summary": "List requests",
-        "description": "Everyone's requests, newest first. `status` narrows it to one status (pending, approved, downloading, available, declined, failed, removed); `limit` is 100 unless given (500 at most).",
+        "description": "Everyone's requests, newest first. `status` narrows it to one status (pending, approved, downloading, available, declined, failed, removed), `kind` to one kind (movie, tv, book, game, comic, music, manga, magazine, podcast, youtube, subtitles); `limit` is 100 unless given (500 at most).",
         "operationId": "listRequests",
         "parameters": [
           {
@@ -195,6 +195,35 @@
                 }
               ],
               "title": "Status"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "movie",
+                    "tv",
+                    "book",
+                    "game",
+                    "comic",
+                    "music",
+                    "manga",
+                    "magazine",
+                    "podcast",
+                    "youtube",
+                    "subtitles"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
             }
           },
           {
@@ -364,7 +393,7 @@
             "description": "An admin key can't do this one."
           }
         },
-        "description": "Approves a waiting request and sends it to Radarr, Sonarr, Bindarr or Arcadarr. The person hears about it as usual.",
+        "description": "Approves a waiting request and sends it to Radarr, Sonarr, Bindarr or Arcadarr. The person hears about it as usual. A YouTube channel is sent nowhere: someone adds it by hand.",
         "security": [
           {
             "AdminKey": []
@@ -1616,7 +1645,7 @@
             "title": "Version",
             "description": "Requestarr's version.",
             "examples": [
-              "0.10.0-beta.1"
+              "0.10.0-beta.2"
             ]
           },
           "app": {

@@ -31,10 +31,12 @@ from ..services import (
     reach,
     regional,
     routing,
+    subtitles,
     titles,
     tmdb,
     tracking,
     watching,
+    youtube,
 )
 from ..services.arr import ArrError
 from ..services.words import tr
@@ -42,8 +44,12 @@ from ..services.words import tr
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/settings", tags=["settings"])
 
-Kind = Literal["movie", "tv", "book", "game", "comic", "music", "manga"]
-Service = Literal["radarr", "sonarr", "lidarr", "bindarr", "arcadarr"]
+Kind = Literal[
+    "movie", "tv", "book", "game", "comic", "music", "manga", "magazine", "podcast", "youtube", "subtitles"
+]
+Service = Literal["radarr", "sonarr", "lidarr", "bindarr", "arcadarr", "audiobookshelf", "bazarr"]
+# An Audiobookshelf id: a library or a folder.
+AbsId = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")]
 Availability = Literal["announced", "inCinemas", "released"]
 
 
@@ -81,6 +87,12 @@ class ServiceSave(ServiceTest):
     # person who asked gets one (left out: kept as they are).
     tags: list[str] | None = Field(default=None, max_length=10)
     tag_requester: bool | None = None
+    # Audiobookshelf only: the podcast library and folder new podcasts go
+    # to, and how many episodes of each it keeps (0: every one; left out:
+    # kept as it is, or 10 at first).
+    library_id: AbsId | None = None
+    folder_id: AbsId | None = None
+    keep_episodes: int | None = Field(default=None, ge=0, le=1000)
 
 
 @router.get("/limits")
@@ -231,6 +243,9 @@ def save_service(
         library.settings_changed()
     if service == "lidarr":
         discover.servers_changed(service)
+    if service == "bazarr":
+        # A new address or key: what the old one said isn't kept.
+        subtitles.forget()
     log.info("%s connection saved by user %s (%s)", service.title(), admin.id, values["url"])
     return config.public_config(db, service)
 
@@ -274,6 +289,27 @@ def _service_values(db: Session, service: str, body: ServiceSave) -> dict:
         values |= {
             "metadata_profile_id": body.metadata_profile_id,
             "metadata_profile_name": kinds[body.metadata_profile_id],
+        }
+    if service == "audiobookshelf":
+        libraries = {lib["id"]: lib for lib in options.get("libraries") or []}
+        if not body.library_id or not body.folder_id:
+            raise HTTPException(status_code=422, detail=tr("Pick a podcast library and its folder."))
+        library = libraries.get(body.library_id)
+        if library is None:
+            raise HTTPException(status_code=422, detail=tr("Audiobookshelf has no such podcast library."))
+        folders = {f["id"]: f["path"] for f in library["folders"]}
+        if body.folder_id not in folders:
+            raise HTTPException(status_code=422, detail=tr("That folder isn't in the podcast library."))
+        keep = body.keep_episodes
+        if keep is None:
+            saved = config.get_config(db, service).get("keep_episodes")
+            keep = config.KEEP_EPISODES if saved is None else saved
+        values |= {
+            "library_id": body.library_id,
+            "library_name": library["name"],
+            "folder_id": body.folder_id,
+            "folder_path": folders[body.folder_id],
+            "keep_episodes": keep,
         }
     if service in config.ROUTED and {"anime_root_folder", "anime_quality_profile_id"} & body.model_fields_set:
         # Left out (an older page, a script): the saved anime folder stays.
@@ -487,6 +523,42 @@ def save_links(
     return _links(db)
 
 
+# --- YouTube channels: asked for here, added by hand -------------------------------
+
+
+class YouTubeSettings(BaseModel):
+    # Off unless turned on. Pinchflat's address is optional: it only gives
+    # approved requests an "Open Pinchflat" link. Left out: kept as it is;
+    # blank: no link.
+    on: bool
+    pinchflat: str | None = Field(default=None, max_length=500)
+
+
+@router.get("/youtube")
+def read_youtube(_: User = Depends(require_settings), db: Session = Depends(get_session)) -> dict:
+    return youtube.settings(db)
+
+
+@router.put("/youtube")
+def save_youtube(
+    body: YouTubeSettings, admin: User = Depends(require_settings), db: Session = Depends(get_session)
+) -> dict:
+    """Whether YouTube channels can be asked for, and Pinchflat's address.
+    Turning it off keeps the requests already made."""
+    if body.pinchflat is None:
+        raw = youtube.pinchflat(db) or ""
+    else:
+        raw = body.pinchflat.strip()
+    try:
+        address = config.clean_url(raw) if raw else ""
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    out = youtube.save_settings(db, body.on, address)
+    eventlog.write(db, "settings.save", by=admin, target="youtube")
+    log.info("YouTube channel requests turned %s by user %s", "on" if body.on else "off", admin.id)
+    return out
+
+
 # --- tracking: the regular check and the webhooks -------------------------------------
 
 
@@ -495,7 +567,9 @@ def _tracking(db: Session) -> dict:
     return {
         "minutes": app_settings.check_minutes,
         # The web page puts its own address in front of these.
-        "hooks": {s: f"/api/hooks/{s}?token={token}" for s in config.SERVICES},
+        "hooks": {s: f"/api/hooks/{s}?token={token}" for s in config.HOOKED},
+        # Every app that's checked (Audiobookshelf has no webhook).
+        "apps": list(config.CHECKED),
         "last": tracking.last_checks(),
     }
 

@@ -38,9 +38,11 @@ from ..models import (
     KIND_BOOK,
     KIND_COMIC,
     KIND_GAME,
+    KIND_MAGAZINE,
     KIND_MANGA,
     KIND_MOVIE,
     KIND_MUSIC,
+    KIND_PODCAST,
     KIND_TV,
     PROBLEM_ACTIVE,
     PROBLEM_CLOSED,
@@ -60,10 +62,20 @@ from .words import Words, keep, now, say, say_n, tr
 log = logging.getLogger(__name__)
 
 AV = (KIND_MOVIE, KIND_TV)
-READ = (KIND_BOOK, KIND_COMIC, KIND_MANGA)
+READ = (KIND_BOOK, KIND_COMIC, KIND_MANGA, KIND_MAGAZINE)
 # Fixed through Radarr, Sonarr or Lidarr: their files, releases and blocklist.
 ARR = (KIND_MOVIE, KIND_TV, KIND_MUSIC)
-ALL = (KIND_MOVIE, KIND_TV, KIND_BOOK, KIND_COMIC, KIND_GAME, KIND_MUSIC, KIND_MANGA)
+ALL = (
+    KIND_MOVIE,
+    KIND_TV,
+    KIND_BOOK,
+    KIND_COMIC,
+    KIND_GAME,
+    KIND_MUSIC,
+    KIND_MANGA,
+    KIND_MAGAZINE,
+    KIND_PODCAST,
+)
 
 
 def _same(kinds, words: str) -> dict[str, str]:
@@ -77,7 +89,7 @@ REASONS: dict[str, dict[str, str]] = {
     "audio": _same(AV, keep("Wrong language")),
     "subtitles": _same(AV, keep("Missing or wrong subtitles")),
     "picture": _same(AV, keep("Bad picture")),
-    "play": _same((*AV, KIND_MUSIC), keep("Won't play, or stops partway"))
+    "play": _same((*AV, KIND_MUSIC, KIND_PODCAST), keep("Won't play, or stops partway"))
     | _same(READ, keep("Won't open"))
     | {KIND_GAME: keep("Won't start")},
     "wrong": {
@@ -88,15 +100,18 @@ REASONS: dict[str, dict[str, str]] = {
         KIND_GAME: keep("Wrong game or region"),
         KIND_MUSIC: keep("Wrong album"),
         KIND_MANGA: keep("Wrong manga"),
+        KIND_MAGAZINE: keep("Wrong magazine or issue"),
+        KIND_PODCAST: keep("Wrong podcast or episode"),
     },
-    "episodes": {KIND_TV: keep("Missing episodes")},
+    "episodes": {KIND_TV: keep("Missing episodes"), KIND_PODCAST: keep("Missing episodes")},
     "tracks": {KIND_MUSIC: keep("Missing tracks")},
     "pages": {
         KIND_BOOK: keep("Pages or chapters missing"),
         KIND_COMIC: keep("Pages missing"),
         KIND_MANGA: keep("Pages or volumes missing"),
+        KIND_MAGAZINE: keep("Pages missing"),
     },
-    "quality": _same((*READ, KIND_MUSIC), keep("Bad quality")),
+    "quality": _same((*READ, KIND_MUSIC, KIND_PODCAST), keep("Bad quality")),
     "discs": {KIND_GAME: keep("Missing discs")},
     "other": _same(ALL, keep("Something else")),
 }
@@ -126,6 +141,8 @@ SERVICE = {
     KIND_COMIC: "bindarr",
     KIND_MUSIC: "lidarr",
     KIND_MANGA: "bindarr",
+    KIND_MAGAZINE: "bindarr",
+    KIND_PODCAST: "audiobookshelf",
 }
 # 1:12:30, 72:30 or 12:30: hours optional, then minutes, then two-digit seconds.
 TIME = re.compile(r"^(?:(\d{1,2}):)?(\d{1,3}):([0-5]\d)$")
@@ -180,6 +197,9 @@ def _from_request(db: Session, user: User, request_id: int) -> dict:
     req = db.get(MediaRequest, request_id)
     if req is None or (req.user_id != user.id and not user.is_admin):
         raise ProblemError(tr("No such request."), 404)
+    if req.kind not in SERVICE:
+        # YouTube channels: added by hand, nothing here to fix.
+        raise ProblemError(tr("Problems can't be reported for YouTube channels. Ask an admin."), 422)
     return {
         "request_id": req.id,
         "kind": req.kind,
@@ -212,8 +232,10 @@ def _ident(kind: str, ids) -> int | None:
     return get("tmdb_id") if kind == KIND_MOVIE else get("tvdb_id") if kind == KIND_TV else None
 
 
-def _from_library(db: Session, kind: str, ids: dict) -> dict:
-    """What's on the server, as the app that has it describes it."""
+def _from_library(db: Session, kind: str, ids: dict, user: User | None = None) -> dict:
+    """What's on the server, as the app that has it describes it, and
+    that ``user`` may see (a podcast marked explicit isn't, for a role that
+    hides those)."""
     if kind == KIND_MUSIC:
         return _album_from_library(db, ids)
     service = SERVICE[kind]
@@ -255,6 +277,12 @@ def _from_library(db: Session, kind: str, ids: dict) -> dict:
                 return _comic_from_library(app, ids, nothing)
             if kind == KIND_MANGA:
                 return _manga_from_library(app, ids, nothing)
+            if kind == KIND_MAGAZINE:
+                return _magazine_from_library(app, ids, nothing)
+            if kind == KIND_PODCAST:
+                return _podcast_from_library(
+                    app, cfg, ids, nothing, hide=user is not None and user.hides_explicit_podcasts
+                )
             if kind == KIND_BOOK:
                 found = app.lookup(ids["provider"], ids["foreign_id"])
                 lib = found.get("library") or {}
@@ -417,7 +445,7 @@ def report(db: Session, user: User, body: dict) -> Problem:
         kind = body.get("kind")
         if kind not in SERVICE:
             raise ProblemError(tr("Say which request, or what on the server, has the problem."), 422)
-        item = {"kind": kind, **_from_library(db, kind, body)}
+        item = {"kind": kind, **_from_library(db, kind, body, user)}
     kind = item["kind"]
     if kind not in REASONS.get(ptype, {}):
         raise ProblemError(tr(DOESNT_FIT[kind], label=tr(LABELS.get(ptype, ptype))), 422)
@@ -527,6 +555,8 @@ def kind_word(kind: str) -> str:
         KIND_COMIC: "comic",
         KIND_MUSIC: "album",
         KIND_MANGA: "manga",
+        KIND_MAGAZINE: "magazine",
+        KIND_PODCAST: "podcast",
     }[kind]
 
 
@@ -539,6 +569,8 @@ DOESNT_FIT = {
     KIND_COMIC: keep("“{label}” doesn't fit a comic."),
     KIND_MUSIC: keep("“{label}” doesn't fit an album."),
     KIND_MANGA: keep("“{label}” doesn't fit a manga."),
+    KIND_MAGAZINE: keep("“{label}” doesn't fit a magazine."),
+    KIND_PODCAST: keep("“{label}” doesn't fit a podcast."),
 }
 
 
@@ -577,6 +609,38 @@ def episode_numbers(p: Problem) -> list[int]:
     """A better copy's episodes in ``p.season``, or [] for one episode or
     the whole season."""
     return sorted({int(n) for n in (p.episodes or "").split(",") if n.strip().isdigit()})
+
+
+def _magazine_from_library(bindarr, ids: dict, nothing: ProblemError) -> dict:
+    """A magazine (its name's key) that Bindarr has issues of."""
+    from . import magazines
+
+    k = str(ids["foreign_id"])
+    if ids["provider"] != magazines.PROVIDER or k != magazines.key(k.replace("-", " ")):
+        raise ProblemError(tr("Which magazine?"), 422)
+    there = magazines.in_bindarr(bindarr, k)
+    if not there or not magazines._count(there.get("have")):
+        raise nothing
+    return {
+        "title": magazines.tidy(there.get("name")) or "Magazine",
+        "provider": magazines.PROVIDER,
+        "foreign_id": k,
+        "poster": there.get("cover_url") if isinstance(there.get("cover_url"), str) else None,
+    }
+
+
+def _podcast_from_library(abs_, cfg: dict, ids: dict, nothing: ProblemError, hide: bool = False) -> dict:
+    """A podcast (Apple's number) that Audiobookshelf has episodes of.
+    ``hide``: one marked explicit is as good as not there."""
+    from . import podcasts
+
+    pid = str(ids["foreign_id"])
+    if ids["provider"] != podcasts.PROVIDER or not podcasts.ID.fullmatch(pid):
+        raise ProblemError(tr("Which podcast?"), 422)
+    there = podcasts.There(abs_.podcast_items(cfg.get("library_id") or "")).of(pid)
+    if not there or not there["episodes"] or (hide and there.get("explicit")):
+        raise nothing
+    return {"title": there["title"] or "Podcast", "provider": podcasts.PROVIDER, "foreign_id": pid}
 
 
 def _manga_from_library(bindarr, ids: dict, nothing: ProblemError) -> dict:
@@ -628,6 +692,18 @@ def can_fix(p: Problem) -> dict:
             "replace": False,
             "search": False,
             "why": tr("It's about a whole series: fix the volume in Bindarr, then Mark fixed."),
+        }
+    if p.kind == KIND_MAGAZINE:
+        return {
+            "replace": False,
+            "search": False,
+            "why": tr("It's about a whole magazine: fix the issue in Bindarr, then Mark fixed."),
+        }
+    if p.kind == KIND_PODCAST:
+        return {
+            "replace": False,
+            "search": False,
+            "why": tr("It's about a whole podcast: fix the episode in Audiobookshelf, then Mark fixed."),
         }
     if p.kind == KIND_COMIC and not (p.foreign_id or "").startswith("4000-"):
         return {"replace": False, "search": False, "why": tr("It's about more than one issue.")}
@@ -1282,6 +1358,7 @@ ARRIVED = {
     KIND_BOOK: _arrived_book,
     KIND_COMIC: _arrived_book,
     KIND_MANGA: _arrived_book,
+    KIND_MAGAZINE: _arrived_book,
     KIND_GAME: _arrived_game,
     KIND_MUSIC: _arrived_album,
 }

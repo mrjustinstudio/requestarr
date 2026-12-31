@@ -197,7 +197,19 @@ def test_changing_auto_approve_kinds(app, ready, arr):
     assert r.json()["auto_approve_kinds"] == ["movie", "book"]
     # The old switch still means every kind or none.
     r = ready.patch(f"/api/users/{kid_id}", json={"auto_approve": True})
-    assert r.json()["auto_approve_kinds"] == ["movie", "tv", "book", "game", "comic", "music", "manga"]
+    assert r.json()["auto_approve_kinds"] == [
+        "movie",
+        "tv",
+        "book",
+        "game",
+        "comic",
+        "music",
+        "manga",
+        "magazine",
+        "podcast",
+        "youtube",
+        "subtitles",
+    ]
     assert r.json()["auto_approve"] is True
     r = ready.patch(f"/api/users/{kid_id}", json={"auto_approve": False})
     assert r.json()["auto_approve_kinds"] == []

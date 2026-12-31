@@ -10,6 +10,7 @@ appears in errors or logs.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -81,11 +82,25 @@ class ArrClient:
         self._key_tag = reach.tag(api_key)
         self._http = httpx.Client(
             base_url=f"{self.url}{self.api_path}",
-            headers={"X-Api-Key": api_key, "Accept": "application/json"},
+            headers=self._headers(api_key),
             timeout=TIMEOUT,
             transport=transport,
             follow_redirects=False,
         )
+
+    @staticmethod
+    def _headers(api_key: str) -> dict:
+        return {"X-Api-Key": api_key, "Accept": "application/json"}
+
+    @staticmethod
+    def _own(r: httpx.Response) -> bool:
+        """Whether an error answer is the app's own, not a proxy's page."""
+        return _app_json(r)
+
+    @staticmethod
+    def _said(r: httpx.Response) -> str:
+        """What the app said back with its error (may be empty)."""
+        return _why(r)
 
     def close(self) -> None:
         self._http.close()
@@ -108,7 +123,17 @@ class ArrClient:
             reach.failed(self.name, self.url, self._key_tag, why)
 
     def _call(
-        self, method: str, path: str, *, params=None, json=None, timeout=None, record=True, looks_right=None
+        self,
+        method: str,
+        path: str,
+        *,
+        params=None,
+        json=None,
+        timeout=None,
+        record=True,
+        looks_right=None,
+        plain=False,
+        form=None,
     ) -> Any:
         """One call. ``record`` says whether it counts for the Connected
         pill: True for everyday calls, False for the ones that need no key,
@@ -116,9 +141,13 @@ class ArrClient:
         slow indexers, or a proxy giving up on one) or gets the app's own
         error (no ComicVine key, TMDB down) says nothing either way: the
         ping decides. A ping counts every failure, and is recorded once,
-        after ``looks_right(answer)`` says whether it's this app's."""
+        after ``looks_right(answer)`` says whether it's this app's.
+        ``plain``: the answer isn't JSON (a bare "OK"), and isn't read.
+        ``form``: a form body (Bazarr's manual download)."""
         ping = record == "ping"
         extra = {"timeout": timeout} if timeout else {}
+        if form is not None:
+            extra["data"] = form
         try:
             r = self._http.request(method, path, params=params, json=json, **extra)
         except httpx.TimeoutException as e:
@@ -140,7 +169,7 @@ class ArrClient:
             self._seen(reach.KEY, record)
             raise ArrError(say("{name} turned down the API key.", name=self.name.title()), 401)
         if status >= 400:
-            own = _app_json(r)
+            own = self._own(r)
             slow = status in (408, 504)  # a proxy giving up on a slow call
             if ping:
                 # The ping's path is always there: anything else means the
@@ -154,7 +183,7 @@ class ArrClient:
                 self._seen(None, record)  # the app's own answer (a title it doesn't have)
             elif status < 500 and r.content:
                 self._seen(reach.ADDRESS, record)  # a web page: something else answers there
-            said = _why(r)
+            said = self._said(r)
             raise ArrError(
                 say("{name} answered {status}: {why}.", name=self.name.title(), status=status, why=said)
                 if said
@@ -166,7 +195,7 @@ class ArrClient:
             # A redirect (never followed): something else answers there.
             self._seen(reach.ADDRESS, record)
         data = None
-        if r.content:
+        if r.content and not plain:
             try:
                 data = r.json()
             except ValueError as e:
@@ -993,6 +1022,43 @@ class Bindarr(ArrClient):
         for start in range(0, len(ids), 100):
             self.search_now(ids[start : start + 100])
 
+    def magazine_titles(self) -> list[dict]:
+        """Every magazine title Bindarr has, with its counts (``have``,
+        ``wanted``, ``issues``, ``latest_issue``)."""
+        rows = self.get("/magazines/titles") or []
+        if not isinstance(rows, list):
+            return []
+        return [
+            t
+            for t in rows
+            if isinstance(t, dict)
+            and isinstance(t.get("id"), int)
+            and isinstance(t.get("name"), str)
+            and t["name"].strip()
+        ]
+
+    def magazine_one(self, title_id: int) -> dict:
+        """One title, with its counts."""
+        data = self.get(f"/magazines/titles/{int(title_id)}")
+        if not isinstance(data, dict) or not isinstance(data.get("id"), int):
+            raise ArrError(say("Bindarr gave an unexpected answer."))
+        return data
+
+    def magazine_add(self, name: str) -> dict:
+        """Add a title by its name, wanting every new issue. Bindarr gives
+        back the one it has when the name matches one. Its issues are looked
+        for separately (magazine_refresh): that waits on the indexers."""
+        body = {"name": name, "monitor_new": "all", "search_now": False}
+        data = self._call("POST", "/magazines/titles", json=body)
+        if not isinstance(data, dict) or not isinstance(data.get("id"), int):
+            raise ArrError(say("Bindarr gave an unexpected answer."))
+        return data
+
+    def magazine_refresh(self, title_id: int) -> None:
+        """Have Bindarr search the indexers for the title's issues now (the
+        new ones are wanted, and its grab sweep gets them)."""
+        self._call("POST", f"/magazines/titles/{int(title_id)}/refresh", timeout=RELEASE_TIMEOUT)
+
     def search_now(self, book_ids: list[int]) -> None:
         """Look for these books now, after Bindarr has answered."""
         if book_ids:
@@ -1212,3 +1278,385 @@ def game_result(item: dict, platform_names: dict[str, str]) -> dict:
         "has_file": status == "owned",
         "wanted": bool(item.get("game_monitored")) and status in GAME_ACTIVE,
     }
+
+
+# --- Audiobookshelf: podcasts --------------------------------------------------------
+
+# Audiobookshelf's own ids (a library, a folder, a podcast): letters,
+# digits, "-" and "_", so they go into a call's path as they are.
+_ABS_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def abs_id(value) -> str | None:
+    return value if isinstance(value, str) and _ABS_ID.fullmatch(value) else None
+
+
+def _feed_of(value) -> str | None:
+    """A feed address as Audiobookshelf gave it: http(s) only."""
+    if not isinstance(value, str) or len(value) > 2000:
+        return None
+    return value if value.startswith(("http://", "https://")) else None
+
+
+def _true(value) -> bool:
+    """Bazarr's manual search says "True" and "False" as text."""
+    return value is True or str(value).strip().lower() == "true"
+
+
+# Bazarr: a page waits this long for it (it's asked again later); its
+# manual search asks every subtitle site at once, so it's given longer.
+BAZARR_TIMEOUT = httpx.Timeout(4.0, connect=2.0)
+BAZARR_LIST_TIMEOUT = 60.0
+# My requests' many titles at once (asked after the page).
+BAZARR_SUMMARY_TIMEOUT = httpx.Timeout(20.0, connect=2.0)
+BAZARR_SEARCH_TIMEOUT = 180.0
+# Queuing a search or a sync. A Bazarr that does the work before answering
+# (older ones) and doesn't answer by then has it: its history says later
+# what came of it.
+BAZARR_QUEUE_TIMEOUT = httpx.Timeout(15.0, connect=4.0)
+QUEUED, WORKING, NONE_FOUND = "queued", "working", "none"
+
+
+class Bazarr(ArrClient):
+    """Bazarr's API (/api, the key in X-API-KEY): the subtitles of what its
+    Radarr and Sonarr have. Requestarr reads which languages a movie or
+    episode has and lacks, queues a search or a sync for one, downloads one
+    from its manual search, and reads its history and job queue. It never
+    deletes or blacklists a subtitle (blacklisting deletes the file before
+    a new one is found). Searches and syncs are queued: Bazarr answers at
+    once (an older one works on it first), and the history says later what
+    came of them."""
+
+    name = "bazarr"
+    api_path = "/api"
+
+    @staticmethod
+    def _headers(api_key: str) -> dict:
+        return {"X-API-KEY": api_key, "Accept": "application/json"}
+
+    @staticmethod
+    def _said(r: httpx.Response) -> str:
+        """Bazarr's errors are often a bare JSON string ("No subtitles
+        found") or plain text."""
+        try:
+            data = r.json()
+        except ValueError:
+            plain = r.headers.get("content-type", "").startswith("text/plain")
+            return r.text.strip()[:200] if plain else ""
+        return data.strip()[:200] if isinstance(data, str) else _why(r)
+
+    @staticmethod
+    def _bazarr(data) -> bool:
+        info = data.get("data") if isinstance(data, dict) else None
+        return isinstance(info, dict) and "bazarr_version" in info
+
+    def status(self) -> dict:
+        data = self._call("GET", "/system/status", timeout=PING_TIMEOUT)
+        if not self._bazarr(data):
+            raise ArrError(tr("That doesn't look like {name}.", name="Bazarr"))
+        return data["data"]
+
+    def ping(self) -> None:
+        self._call("GET", "/system/status", timeout=PING_TIMEOUT, record="ping", looks_right=self._bazarr)
+
+    def options(self) -> dict:
+        st = self.status()
+        return {"version": st.get("bazarr_version"), "root_folders": [], "quality_profiles": []}
+
+    @staticmethod
+    def _rows(data) -> list[dict]:
+        rows = data.get("data") if isinstance(data, dict) else data
+        return [r for r in rows or [] if isinstance(r, dict)] if isinstance(rows, list) else []
+
+    def all_movies(self) -> list[dict]:
+        """Every movie Bazarr has (its radarrId, imdbId, title)."""
+        return self._rows(self._call("GET", "/movies", timeout=BAZARR_LIST_TIMEOUT))
+
+    def all_series(self) -> list[dict]:
+        """Every show Bazarr has (its sonarrSeriesId, tvdbId, imdbId, title)."""
+        return self._rows(self._call("GET", "/series", timeout=BAZARR_LIST_TIMEOUT))
+
+    def movies(self, radarr_ids: list[int], *, timeout=BAZARR_TIMEOUT) -> list[dict]:
+        params = {"radarrid[]": [int(i) for i in radarr_ids]}
+        return self._rows(self._call("GET", "/movies", params=params, timeout=timeout))
+
+    def episodes(self, series_ids: list[int], *, timeout=BAZARR_TIMEOUT) -> list[dict]:
+        params = {"seriesid[]": [int(i) for i in series_ids]}
+        return self._rows(self._call("GET", "/episodes", params=params, timeout=timeout))
+
+    def languages(self) -> list[dict]:
+        """Every language Bazarr knows: {name, code2, code3, enabled}."""
+        return self._rows(self._call("GET", "/system/languages", timeout=BAZARR_TIMEOUT))
+
+    @staticmethod
+    def _flag(value) -> str:
+        # As Bazarr's own pages send them ("True"), which every version reads.
+        return "True" if value else "False"
+
+    def _queue(self, path: str, params: dict) -> str:
+        """QUEUED; WORKING when Bazarr got it but didn't answer in time (an
+        older one works on it first); NONE_FOUND when it says so at once."""
+        try:
+            self._call("PATCH", path, params=params, timeout=BAZARR_QUEUE_TIMEOUT, plain=True)
+        except ArrUnreachable as e:
+            cause = e.__cause__
+            if isinstance(cause, httpx.TimeoutException) and not isinstance(cause, httpx.ConnectTimeout):
+                return WORKING
+            raise
+        except ArrError as e:
+            if e.status in (408, 504):
+                return WORKING
+            if e.status and e.status >= 500 and "no subtitles found" in str(e.detail or "").lower():
+                return NONE_FOUND
+            raise
+        return QUEUED
+
+    def search(self, item: dict, language: str, *, hi=False, forced=False) -> str:
+        """Queue a search for one language (any). Says QUEUED, WORKING or
+        NONE_FOUND."""
+        params = {"language": language, "hi": self._flag(hi), "forced": self._flag(forced)}
+        if item["media"] == "movie":
+            return self._queue("/movies/subtitles", params | {"radarrid": item["radarr_id"]})
+        ids = {"seriesid": item["series_id"], "episodeid": item["episode_id"]}
+        return self._queue("/episodes/subtitles", params | ids)
+
+    def sync(self, item: dict, language: str, path: str, *, hi=False, forced=False) -> str:
+        """Queue a sync of a subtitle file with its video. Bazarr writes the
+        synced one over the file only when the sync works."""
+        movie = item["media"] == "movie"
+        params = {
+            "action": "sync",
+            "language": language,
+            "path": path,
+            "type": "movie" if movie else "episode",
+            "id": item["radarr_id"] if movie else item["episode_id"],
+            "hi": self._flag(hi),
+            "forced": self._flag(forced),
+        }
+        return self._queue("/subtitles", params)
+
+    def manual_search(self, item: dict) -> list[dict]:
+        """What Bazarr's subtitle sites have for the title, for its language
+        profile's languages (slow: every site is asked)."""
+        if item["media"] == "movie":
+            params = {"radarrid": item["radarr_id"]}
+            data = self._call("GET", "/providers/movies", params=params, timeout=BAZARR_SEARCH_TIMEOUT)
+        else:
+            params = {"episodeid": item["episode_id"]}
+            data = self._call("GET", "/providers/episodes", params=params, timeout=BAZARR_SEARCH_TIMEOUT)
+        return self._rows(data)
+
+    def manual_download(self, item: dict, found: dict) -> None:
+        """Download one of manual_search's subtitles (queued). It's saved
+        like any other: nothing is deleted first."""
+        body = {
+            "hi": "True" if _true(found.get("hearing_impaired")) else "False",
+            "forced": "True" if _true(found.get("forced")) else "False",
+            "original_format": "True" if _true(found.get("original_format")) else "False",
+            "provider": found.get("provider") or "",
+            "subtitle": found.get("subtitle") or "",
+        }
+        if item["media"] == "movie":
+            self._call(
+                "POST", "/providers/movies", params={"radarrid": item["radarr_id"]}, form=body, plain=True
+            )
+        else:
+            ids = {"seriesid": item["series_id"], "episodeid": item["episode_id"]}
+            self._call("POST", "/providers/episodes", params=ids, form=body, plain=True)
+
+    def history(self, item: dict) -> list[dict]:
+        """The title's subtitle history, newest first."""
+        if item["media"] == "movie":
+            params = {"radarrid": item["radarr_id"], "length": 50}
+            data = self._call("GET", "/movies/history", params=params, timeout=BAZARR_TIMEOUT)
+        else:
+            params = {"episodeid": item["episode_id"], "length": 50}
+            data = self._call("GET", "/episodes/history", params=params, timeout=BAZARR_TIMEOUT)
+        return self._rows(data)
+
+    def busy(self) -> bool:
+        """Whether Bazarr still has jobs waiting or running. A Bazarr without
+        a job queue (older ones) does the work before answering: never busy."""
+        for status in ("pending", "running"):
+            try:
+                data = self._call("GET", "/system/jobs", params={"status": status}, timeout=BAZARR_TIMEOUT)
+            except ArrError as e:
+                if e.status in (404, 405):
+                    return False
+                raise
+            if self._rows(data):
+                return True
+        return False
+
+
+class Audiobookshelf(ArrClient):
+    """Audiobookshelf's own API (/api, a Bearer token): its podcast
+    libraries, its podcast search (it asks Apple's podcast directory
+    itself), and adding a podcast with new episodes downloaded on their own.
+    Adding needs an admin's token. Its errors are short plain text."""
+
+    name = "audiobookshelf"
+    api_path = "/api"
+
+    @staticmethod
+    def _headers(api_key: str) -> dict:
+        return {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+
+    @staticmethod
+    def _own(r: httpx.Response) -> bool:
+        # Its own errors are a short sentence ("Podcast already exists"); a
+        # proxy's or a missing route's are a web page.
+        text = r.text.strip()
+        return bool(text) and len(text) <= 300 and "<" not in text
+
+    @classmethod
+    def _said(cls, r: httpx.Response) -> str:
+        return r.text.strip()[:200] if cls._own(r) else ""
+
+    def status(self) -> dict:
+        # /status answers without a token (so it doesn't count for the
+        # Connected pill); it says which app this is.
+        try:
+            data = self._call("GET", f"{self.url}/status", record=False)
+        except ArrError as e:
+            if e.status in (401, 404):
+                raise ArrError(tr("That doesn't look like {name}.", name="Audiobookshelf")) from e
+            raise
+        if not isinstance(data, dict) or data.get("app") != "audiobookshelf":
+            raise ArrError(tr("That doesn't look like {name}.", name="Audiobookshelf"))
+        return data
+
+    def ping(self) -> None:
+        self._call(
+            "GET",
+            "/me",
+            timeout=PING_TIMEOUT,
+            record="ping",
+            looks_right=lambda data: isinstance(data, dict) and "type" in data,
+        )
+
+    def podcast_libraries(self) -> list[dict]:
+        """Its podcast libraries, each with its folders."""
+        data = self.get("/libraries")
+        libs = data.get("libraries") if isinstance(data, dict) else None
+        out = []
+        for lib in libs if isinstance(libs, list) else []:
+            if not isinstance(lib, dict) or lib.get("mediaType") != "podcast" or not abs_id(lib.get("id")):
+                continue
+            folders = [
+                {"id": f["id"], "path": f["fullPath"]}
+                for f in lib.get("folders") or []
+                if isinstance(f, dict) and abs_id(f.get("id")) and isinstance(f.get("fullPath"), str)
+            ]
+            name = lib.get("name") if isinstance(lib.get("name"), str) else ""
+            out.append({"id": lib["id"], "name": name[:100] or "Podcasts", "folders": folders})
+        return out
+
+    def options(self) -> dict:
+        st = self.status()
+        me = self.get("/me")
+        if not isinstance(me, dict) or me.get("type") not in ("admin", "root"):
+            raise ArrError(
+                tr("Adding podcasts needs an Audiobookshelf admin: make the API key with an admin account.")
+            )
+        libraries = self.podcast_libraries()
+        if not libraries:
+            raise ArrError(
+                tr("Audiobookshelf has no podcast library yet: add one under Settings, Libraries.")
+            )
+        version = st.get("serverVersion")
+        return {
+            "version": version if isinstance(version, str) else None,
+            "root_folders": [],
+            "quality_profiles": [],
+            "libraries": libraries,
+        }
+
+    def search_podcasts(self, term: str, country: str) -> list[dict]:
+        """Its podcast search (it asks Apple's directory): the results that
+        have an id, a title and a feed."""
+        rows = self.get("/search/podcast", term=term, country=country)
+        out = []
+        for r in rows if isinstance(rows, list) else []:
+            if not isinstance(r, dict):
+                continue
+            pid = r.get("id")
+            pid = str(pid) if isinstance(pid, int) and not isinstance(pid, bool) else pid
+            if not (isinstance(pid, str) and pid.isascii() and pid.isdigit() and len(pid) <= 15):
+                continue
+            if (
+                not isinstance(r.get("title"), str)
+                or not r["title"].strip()
+                or not _feed_of(r.get("feedUrl"))
+            ):
+                continue
+            out.append(r | {"id": pid})
+        return out
+
+    @staticmethod
+    def _podcast(item) -> dict | None:
+        if not isinstance(item, dict) or not abs_id(item.get("id")):
+            return None
+        media = item.get("media") if isinstance(item.get("media"), dict) else {}
+        md = media.get("metadata") if isinstance(media.get("metadata"), dict) else {}
+        count = media.get("numEpisodes")
+        if not isinstance(count, int) or isinstance(count, bool):
+            count = len(media.get("episodes")) if isinstance(media.get("episodes"), list) else 0
+        itunes = md.get("itunesId")
+        return {
+            "id": item["id"],
+            "itunes_id": str(itunes)
+            if isinstance(itunes, (int, str)) and not isinstance(itunes, bool)
+            else None,
+            "feed": md.get("feedUrl") if isinstance(md.get("feedUrl"), str) else None,
+            "title": md.get("title") if isinstance(md.get("title"), str) else "",
+            "episodes": max(count, 0),
+            # Its own label (from Apple's directory when it was added).
+            "explicit": md.get("explicit") is True,
+        }
+
+    def podcast_items(self, library_id: str) -> list[dict]:
+        """Every podcast in the library: its id, Apple id, feed and episodes."""
+        if not abs_id(library_id):
+            return []
+        data = self._call(
+            "GET",
+            f"/libraries/{library_id}/items",
+            params={"limit": 0, "minified": 1},
+            timeout=LIBRARY_TIMEOUT,
+        )
+        rows = data.get("results") if isinstance(data, dict) else None
+        return [p for p in (self._podcast(i) for i in rows or []) if p]
+
+    def podcast_item(self, item_id: str) -> dict | None:
+        """One podcast, or None when Audiobookshelf no longer has it."""
+        if not abs_id(item_id):
+            return None
+        try:
+            return self._podcast(self.get(f"/items/{item_id}"))
+        except ArrError as e:
+            if e.status == 404:
+                return None
+            raise
+
+    def podcast_add(self, body: dict) -> dict:
+        added = self._podcast(self.post("/podcasts", body))
+        if not added:
+            raise ArrError(say("Audiobookshelf didn't say which podcast it added."))
+        return added
+
+    def podcast_settings(self, item_id: str, values: dict) -> None:
+        if abs_id(item_id):
+            self.patch(f"/items/{item_id}/media", values)
+
+    def podcast_feed(self, feed: str) -> list[dict]:
+        """The feed's episodes, as Audiobookshelf reads them."""
+        data = self._call("POST", "/podcasts/feed", json={"rssFeed": feed}, timeout=COMIC_TIMEOUT)
+        podcast = data.get("podcast") if isinstance(data, dict) else None
+        episodes = podcast.get("episodes") if isinstance(podcast, dict) else None
+        return [e for e in episodes or [] if isinstance(e, dict)]
+
+    def podcast_download(self, item_id: str, episodes: list[dict]) -> None:
+        if abs_id(item_id) and episodes:
+            # It answers a bare "OK" and downloads in the background.
+            self._call("POST", f"/podcasts/{item_id}/download-episodes", json=episodes, plain=True)

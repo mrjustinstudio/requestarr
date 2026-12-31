@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
-import { KINDS, SearchCache, keyFor, kindsFor, notSetUp, recentKind, searchPath, tidy, useLiveSearch } from './liveSearch.js';
+import { KINDS, SearchCache, askOnlyAlone, keyFor, kindsFor, notSetUp, recentKind, searchPath, tidy, useLiveSearch } from './liveSearch.js';
 import { recentLine } from './recent.js';
 
 // A server that answers only when told to, and notices being stopped.
@@ -192,6 +192,15 @@ describe('search words and filters', () => {
     expect(keyFor('game', 'mario', 'n64')).not.toBe(keyFor('game', 'mario'));
     expect(searchPath('movie', 'the  matrix')).toBe('/search?kind=movie&q=the%20matrix&keep=false');
     expect(searchPath('game', 'mario', 'n64', { keep: true })).toBe('/search?kind=game&q=mario&platform=n64');
+  });
+
+  it("shows a magazine's ask-by-name card only when Magazines is the one kind searched", () => {
+    const row = { kind: 'magazine', status: 'done', results: [{ title: 'Dune Monthly', ask: false }, { title: 'dune', ask: true }] };
+    expect(askOnlyAlone(row, true).results.map((r) => r.title)).toEqual(['Dune Monthly']);
+    expect(askOnlyAlone(row, false)).toBe(row);
+    const comic = { kind: 'comic', status: 'done', results: [{ title: 'Dune', ask: true }] };
+    expect(askOnlyAlone(comic, true)).toBe(comic);
+    expect(askOnlyAlone({ kind: 'magazine', status: 'loading' }, true)).toEqual({ kind: 'magazine', status: 'loading' });
   });
 
   it('forgets old answers', () => {

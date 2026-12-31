@@ -177,7 +177,6 @@
   "Missing tracks": "Fehlende Titel",
   "Movies can't be requested yet: an admin connects {service} on the Settings page.": "Filme können noch nicht angefragt werden: Ein Admin verbindet {service} in den Einstellungen.",
   "Movies have no seasons.": "Filme haben keine Staffeln.",
-  "Movies, TV, books, games, comics, music and manga can be requested.": "Filme, Serien, Bücher, Spiele, Comics, Musik und Manga können angefragt werden.",
   "Music can't be requested yet: an admin connects {service} on the Settings page.": "Musik kann noch nicht angefragt werden: Ein Admin verbindet {service} in den Einstellungen.",
   "Manga can't be requested yet: an admin connects {service} on the Settings page.": "Manga können noch nicht angefragt werden: Ein Admin verbindet {service} in den Einstellungen.",
   "MusicBrainz didn't answer, so the tracks can't be listed right now.": "MusicBrainz hat nicht geantwortet, deshalb können die Titel gerade nicht angezeigt werden.",
@@ -797,7 +796,6 @@
   "chat {name}": "Chat {name}",
   "chat …{end}": "Chat …{end}",
   "ebook": "E-Book",
-  "movie, tv, book, game, comic, music or manga": "movie, tv, book, game, comic, music oder manga",
   "plex.tv is busy. Try again in a minute.": "plex.tv ist ausgelastet. Versuch es in einer Minute noch mal.",
   "plex.tv said no ({status}). Try again in a minute.": "plex.tv hat abgelehnt ({status}). Versuch es in einer Minute noch mal.",
   "plex.tv sent back something unexpected.": "plex.tv hat etwas Unerwartetes zurückgeschickt.",
@@ -1156,5 +1154,190 @@
   "The email didn't go out. An admin can see why in the log.": "Die E-Mail ist nicht rausgegangen. Ein Admin sieht im Log, warum.",
   "Requestarr is still saving another request. Try again in a moment.": "Requestarr speichert gerade noch eine andere Anfrage. Versuch es gleich noch mal.",
   "Requestarr is still saving another one. Try again in a moment.": "Requestarr speichert gerade noch einen anderen Eintrag. Versuch es gleich noch mal.",
-  "Someone saved the same thing at the same moment. Reload the page to see it, then try again.": "Jemand hat im selben Moment dasselbe gespeichert. Lade die Seite neu, um es zu sehen, und versuch es dann noch mal."
+  "Someone saved the same thing at the same moment. Reload the page to see it, then try again.": "Jemand hat im selben Moment dasselbe gespeichert. Lade die Seite neu, um es zu sehen, und versuch es dann noch mal.",
+  "It's about a whole magazine: fix the issue in Bindarr, then Mark fixed.": "Es geht um eine ganze Zeitschrift: Repariere das Heft in Bindarr und klick dann auf „Als behoben markieren“.",
+  "Magazine · new issues": "Zeitschrift · neue Hefte",
+  "Magazines are asked for by name.": "Zeitschriften werden nach Namen angefragt.",
+  "Magazines are asked for by name. Search only looks through the magazines the server's Bindarr already has, and asks nobody else. Once a request is approved, Bindarr looks for that magazine's issues by its name in the indexers the owner set up in it; nothing about you is sent.": "Zeitschriften werden nach Namen angefragt. Die Suche schaut nur die Zeitschriften durch, die das Bindarr des Servers schon hat, und fragt sonst niemanden. Sobald eine Anfrage genehmigt ist, sucht Bindarr die Hefte dieser Zeitschrift nach ihrem Namen in den Indexern, die der Besitzer darin eingerichtet hat; nichts über dich wird geschickt.",
+  "Magazines can't be asked for yet.": "Zeitschriften können noch nicht angefragt werden.",
+  "Magazines can't be requested yet: an admin connects {service} on the Settings page.": "Zeitschriften können noch nicht angefragt werden: Ein Admin verbindet {service} in den Einstellungen.",
+  "That's {units} magazines, but you have {remaining} of your {n} magazine for the last day left.|That's {units} magazines, but you have {remaining} of your {n} magazines for the last day left.": {
+    "one": "Das sind {units} Zeitschriften, aber von deinem Limit von {n} Zeitschrift für den letzten Tag sind nur noch {remaining} übrig.",
+    "other": "Das sind {units} Zeitschriften, aber von deinem Limit von {n} Zeitschriften für den letzten Tag sind nur noch {remaining} übrig."
+  },
+  "That's {units} magazines, but you have {remaining} of your {n} magazine for the last {days} days left.|That's {units} magazines, but you have {remaining} of your {n} magazines for the last {days} days left.": {
+    "one": "Das sind {units} Zeitschriften, aber von deinem Limit von {n} Zeitschrift in den letzten {days} Tagen sind nur noch {remaining} übrig.",
+    "other": "Das sind {units} Zeitschriften, aber von deinem Limit von {n} Zeitschriften in den letzten {days} Tagen sind nur noch {remaining} übrig."
+  },
+  "Type the magazine's name.": "Gib den Namen der Zeitschrift ein.",
+  "Update Bindarr to ask for magazines.": "Aktualisiere Bindarr, um Zeitschriften anzufragen.",
+  "Which magazine?": "Welche Zeitschrift?",
+  "Wrong magazine or issue": "Falsche Zeitschrift oder falsches Heft",
+  "You've used your {n} magazine for the last day. The next one frees up {when}.|You've used your {n} magazines for the last day. The next one frees up {when}.": {
+    "one": "Du hast dein Limit von {n} Zeitschrift für den letzten Tag erreicht. Die nächste wird frei: {when}.",
+    "other": "Du hast dein Limit von {n} Zeitschriften für den letzten Tag erreicht. Die nächste wird frei: {when}."
+  },
+  "You've used your {n} magazine for the last day.|You've used your {n} magazines for the last day.": {
+    "one": "Du hast dein Limit von {n} Zeitschrift für den letzten Tag erreicht.",
+    "other": "Du hast dein Limit von {n} Zeitschriften für den letzten Tag erreicht."
+  },
+  "You've used your {n} magazine for the last {days} days. The next one frees up {when}.|You've used your {n} magazines for the last {days} days. The next one frees up {when}.": {
+    "one": "Du hast dein Limit von {n} Zeitschrift in den letzten {days} Tagen erreicht. Die nächste wird frei: {when}.",
+    "other": "Du hast dein Limit von {n} Zeitschriften in den letzten {days} Tagen erreicht. Die nächste wird frei: {when}."
+  },
+  "You've used your {n} magazine for the last {days} days.|You've used your {n} magazines for the last {days} days.": {
+    "one": "Du hast dein Limit von {n} Zeitschrift in den letzten {days} Tagen erreicht.",
+    "other": "Du hast dein Limit von {n} Zeitschriften in den letzten {days} Tagen erreicht."
+  },
+  "Your account can't ask for magazines.": "Dein Konto kann keine Zeitschriften anfragen.",
+  "Your account isn't set up to request magazines.": "Dein Konto ist nicht dafür eingerichtet, Zeitschriften anzufragen.",
+  "{title} is already in Bindarr: new issues come on their own.": "{title} ist schon in Bindarr: Neue Hefte kommen von selbst.",
+  "“{label}” doesn't fit a magazine.": "„{label}“ passt nicht zu einer Zeitschrift.",
+  "Adding podcasts needs an Audiobookshelf admin: make the API key with an admin account.": "Zum Hinzufügen von Podcasts braucht es einen Audiobookshelf-Admin: Erstelle den API-Schlüssel mit einem Admin-Konto.",
+  "Audiobookshelf didn't say which podcast it added.": "Audiobookshelf hat nicht gemeldet, welchen Podcast es hinzugefügt hat.",
+  "Audiobookshelf has no podcast library yet: add one under Settings, Libraries.": "Audiobookshelf hat noch keine Podcast-Bibliothek: Füge eine unter „Einstellungen“, „Bibliotheken“ hinzu.",
+  "Audiobookshelf has no such podcast library.": "Audiobookshelf hat keine solche Podcast-Bibliothek.",
+  "Audiobookshelf's podcast search doesn't find it any more, so it isn't sent.": "Die Podcast-Suche von Audiobookshelf findet ihn nicht mehr, deshalb wird er nicht gesendet.",
+  "Audiobookshelf's podcast search doesn't find that one now.": "Die Podcast-Suche von Audiobookshelf findet diesen gerade nicht.",
+  "It's about a whole podcast: fix the episode in Audiobookshelf, then Mark fixed.": "Es geht um einen ganzen Podcast: Repariere die Folge in Audiobookshelf und klick dann auf „Als behoben markieren“.",
+  "Pick a podcast library and its folder.": "Wähle eine Podcast-Bibliothek und ihren Ordner.",
+  "Podcast searches go to the server's Audiobookshelf, which asks Apple's podcast directory (itunes.apple.com) by the words searched and your country; nothing else about you is sent. Their covers come from Apple's picture servers. Once a request is approved, Audiobookshelf reads the podcast's feed from where its maker publishes it, and downloads its episodes from there.": "Podcast-Suchen gehen an das Audiobookshelf des Servers, das Apples Podcast-Verzeichnis (itunes.apple.com) nach den gesuchten Wörtern und mit deinem Land fragt; sonst wird nichts über dich geschickt. Ihre Cover kommen von Apples Bildservern. Sobald eine Anfrage genehmigt ist, liest Audiobookshelf den Feed des Podcasts dort, wo ihn sein Macher veröffentlicht, und lädt die Folgen von dort herunter.",
+  "Podcast · new episodes": "Podcast · neue Folgen",
+  "Podcasts can't be requested yet: an admin connects {service} on the Settings page.": "Podcasts können noch nicht angefragt werden: Ein Admin verbindet {service} in den Einstellungen.",
+  "Podcasts come from Apple's podcast directory (provider itunes).": "Podcasts kommen aus Apples Podcast-Verzeichnis (Anbieter itunes).",
+  "Say which podcast: its name is missing.": "Gib an, welcher Podcast: Sein Name fehlt.",
+  "That folder isn't in the podcast library.": "Dieser Ordner ist nicht in der Podcast-Bibliothek.",
+  "That isn't an Apple Podcasts number.": "Das ist keine Nummer von Apple Podcasts.",
+  "That's {units} podcasts, but you have {remaining} of your {n} podcast for the last day left.|That's {units} podcasts, but you have {remaining} of your {n} podcasts for the last day left.": {
+    "one": "Das sind {units} Podcasts, aber von deinem Limit von {n} Podcast für den letzten Tag sind nur noch {remaining} übrig.",
+    "other": "Das sind {units} Podcasts, aber von deinem Limit von {n} Podcasts für den letzten Tag sind nur noch {remaining} übrig."
+  },
+  "That's {units} podcasts, but you have {remaining} of your {n} podcast for the last {days} days left.|That's {units} podcasts, but you have {remaining} of your {n} podcasts for the last {days} days left.": {
+    "one": "Das sind {units} Podcasts, aber von deinem Limit von {n} Podcast in den letzten {days} Tagen sind nur noch {remaining} übrig.",
+    "other": "Das sind {units} Podcasts, aber von deinem Limit von {n} Podcasts in den letzten {days} Tagen sind nur noch {remaining} übrig."
+  },
+  "Which podcast?": "Welcher Podcast?",
+  "Wrong podcast or episode": "Falscher Podcast oder falsche Folge",
+  "You've used your {n} podcast for the last day. The next one frees up {when}.|You've used your {n} podcasts for the last day. The next one frees up {when}.": {
+    "one": "Du hast dein Limit von {n} Podcast für den letzten Tag erreicht. Der nächste wird frei: {when}.",
+    "other": "Du hast dein Limit von {n} Podcasts für den letzten Tag erreicht. Der nächste wird frei: {when}."
+  },
+  "You've used your {n} podcast for the last day.|You've used your {n} podcasts for the last day.": {
+    "one": "Du hast dein Limit von {n} Podcast für den letzten Tag erreicht.",
+    "other": "Du hast dein Limit von {n} Podcasts für den letzten Tag erreicht."
+  },
+  "You've used your {n} podcast for the last {days} days. The next one frees up {when}.|You've used your {n} podcasts for the last {days} days. The next one frees up {when}.": {
+    "one": "Du hast dein Limit von {n} Podcast in den letzten {days} Tagen erreicht. Der nächste wird frei: {when}.",
+    "other": "Du hast dein Limit von {n} Podcasts in den letzten {days} Tagen erreicht. Der nächste wird frei: {when}."
+  },
+  "You've used your {n} podcast for the last {days} days.|You've used your {n} podcasts for the last {days} days.": {
+    "one": "Du hast dein Limit von {n} Podcast in den letzten {days} Tagen erreicht.",
+    "other": "Du hast dein Limit von {n} Podcasts in den letzten {days} Tagen erreicht."
+  },
+  "Your account can't ask for podcasts.": "Dein Konto kann keine Podcasts anfragen.",
+  "Your account isn't set up to request podcasts.": "Dein Konto ist nicht dafür eingerichtet, Podcasts anzufragen.",
+  "{title} is already in Audiobookshelf: new episodes come on their own.": "{title} ist schon in Audiobookshelf: Neue Folgen kommen von selbst.",
+  "“{label}” doesn't fit a podcast.": "„{label}“ passt nicht zu einem Podcast.",
+  "Your account can't ask for podcasts marked explicit.": "Dein Konto kann keine als explizit markierten Podcasts anfragen.",
+  "Audiobookshelf's podcast can't be given a folder name.": "Dem Podcast von Audiobookshelf kann kein Ordnername gegeben werden.",
+  "The podcast folder picked under Connections isn't in Audiobookshelf any more: pick it again.": "Den unter „Verbindungen“ gewählten Podcast-Ordner gibt es in Audiobookshelf nicht mehr: Wähl ihn neu aus.",
+  "Only YouTube channels are marked done by hand.": "Nur YouTube-Kanäle werden von Hand als erledigt markiert.",
+  "Only approved YouTube channels can be marked done.": "Nur genehmigte YouTube-Kanäle können als erledigt markiert werden.",
+  "Paste the channel's address, or type its name.": "Füge die Adresse des Kanals ein oder gib seinen Namen ein.",
+  "That isn't a YouTube channel's address. Copy it from the channel's page, like https://www.youtube.com/@name.": "Das ist nicht die Adresse eines YouTube-Kanals. Kopiere sie von der Seite des Kanals, zum Beispiel https://www.youtube.com/@name.",
+  "That's {units} YouTube channels, but you have {remaining} of your {n} YouTube channel for the last day left.|That's {units} YouTube channels, but you have {remaining} of your {n} YouTube channels for the last day left.": {
+    "one": "Das sind {units} YouTube-Kanäle, aber von deinem Limit von {n} YouTube-Kanal für den letzten Tag sind nur noch {remaining} übrig.",
+    "other": "Das sind {units} YouTube-Kanäle, aber von deinem Limit von {n} YouTube-Kanälen für den letzten Tag sind nur noch {remaining} übrig."
+  },
+  "That's {units} YouTube channels, but you have {remaining} of your {n} YouTube channel for the last {days} days left.|That's {units} YouTube channels, but you have {remaining} of your {n} YouTube channels for the last {days} days left.": {
+    "one": "Das sind {units} YouTube-Kanäle, aber von deinem Limit von {n} YouTube-Kanal in den letzten {days} Tagen sind nur noch {remaining} übrig.",
+    "other": "Das sind {units} YouTube-Kanäle, aber von deinem Limit von {n} YouTube-Kanälen in den letzten {days} Tagen sind nur noch {remaining} übrig."
+  },
+  "You've used your {n} YouTube channel for the last day. The next one frees up {when}.|You've used your {n} YouTube channels for the last day. The next one frees up {when}.": {
+    "one": "Du hast dein Limit von {n} YouTube-Kanal für den letzten Tag erreicht. Der nächste wird frei: {when}.",
+    "other": "Du hast dein Limit von {n} YouTube-Kanälen für den letzten Tag erreicht. Der nächste wird frei: {when}."
+  },
+  "You've used your {n} YouTube channel for the last day.|You've used your {n} YouTube channels for the last day.": {
+    "one": "Du hast dein Limit von {n} YouTube-Kanal für den letzten Tag erreicht.",
+    "other": "Du hast dein Limit von {n} YouTube-Kanälen für den letzten Tag erreicht."
+  },
+  "You've used your {n} YouTube channel for the last {days} days. The next one frees up {when}.|You've used your {n} YouTube channels for the last {days} days. The next one frees up {when}.": {
+    "one": "Du hast dein Limit von {n} YouTube-Kanal in den letzten {days} Tagen erreicht. Der nächste wird frei: {when}.",
+    "other": "Du hast dein Limit von {n} YouTube-Kanälen in den letzten {days} Tagen erreicht. Der nächste wird frei: {when}."
+  },
+  "You've used your {n} YouTube channel for the last {days} days.|You've used your {n} YouTube channels for the last {days} days.": {
+    "one": "Du hast dein Limit von {n} YouTube-Kanal in den letzten {days} Tagen erreicht.",
+    "other": "Du hast dein Limit von {n} YouTube-Kanälen in den letzten {days} Tagen erreicht."
+  },
+  "YouTube channel": "YouTube-Kanal",
+  "YouTube channels are asked for by address or name.": "YouTube-Kanäle werden nach Adresse oder Namen angefragt.",
+  "Your account can't ask for YouTube channels.": "Dein Konto kann keine YouTube-Kanäle anfragen.",
+  "Your account isn't set up to request YouTube channels.": "Dein Konto ist nicht dafür eingerichtet, YouTube-Kanäle anzufragen.",
+  "Problems can't be reported for YouTube channels. Ask an admin.": "Für YouTube-Kanäle können keine Probleme gemeldet werden. Frag einen Admin.",
+  "Add the YouTube channel {name}": "Füge den YouTube-Kanal {name} hinzu",
+  "Someone adds the channel by hand next. You'll hear when it's in.": "Als Nächstes fügt jemand den Kanal von Hand hinzu. Du bekommst Bescheid, sobald er da ist.",
+  "YouTube channels are asked for by their address or name. Requestarr checks the address looks like a YouTube channel's and never opens it, nor asks YouTube or Pinchflat anything; someone who runs the server adds the channel by hand. YouTube channels can be asked for only once an admin turns them on.": "YouTube-Kanäle werden nach ihrer Adresse oder ihrem Namen angefragt. Requestarr prüft, ob die Adresse wie die eines YouTube-Kanals aussieht, öffnet sie aber nie und fragt auch weder YouTube noch Pinchflat etwas; jemand, der den Server betreibt, fügt den Kanal von Hand hinzu. YouTube-Kanäle können erst angefragt werden, wenn ein Admin sie einschaltet.",
+  "YouTube channels can't be requested yet: an admin turns them on under Settings, Connections.": "YouTube-Kanäle können noch nicht angefragt werden: Ein Admin schaltet sie unter „Einstellungen“, „Verbindungen“ ein.",
+  "{who} asked for it, and it's approved. Add the channel by hand (in Pinchflat, say), then press Mark done on Approvals.": "{who} hat ihn angefragt, und er ist genehmigt. Füge den Kanal von Hand hinzu (zum Beispiel in Pinchflat) und drück dann unter „Genehmigungen“ auf „Als erledigt markieren“.",
+  "Ask for subtitles for a movie or an episode.": "Frag Untertitel für einen Film oder eine Folge an.",
+  "Bazarr couldn't search for them: {why}": "Bazarr konnte nicht danach suchen: {why}",
+  "Bazarr couldn't sync the {language} subtitles.": "Bazarr konnte die Untertitel auf {language} nicht synchronisieren.",
+  "Bazarr didn't answer. Try again in a minute.": "Bazarr hat nicht geantwortet. Versuch es in einer Minute noch mal.",
+  "Bazarr doesn't have that one any more.": "Bazarr hat diesen Titel nicht mehr.",
+  "Bazarr doesn't have that one: subtitles are for what's on the server. Try again in a minute.": "Bazarr hat diesen Titel nicht: Untertitel gibt es für das, was auf dem Server ist. Versuch es in einer Minute noch mal.",
+  "Bazarr doesn't know that language.": "Bazarr kennt diese Sprache nicht.",
+  "Bazarr found no other {language} subtitles.": "Bazarr hat keine anderen Untertitel auf {language} gefunden.",
+  "Bazarr found no {language} subtitles.": "Bazarr hat keine Untertitel auf {language} gefunden.",
+  "Bazarr is looking for them now. You'll hear when they're in, or if none are found.": "Bazarr sucht jetzt danach. Du bekommst Bescheid, wenn sie da sind oder wenn keine gefunden werden.",
+  "Bazarr is syncing them with the video now. You'll hear when they're done.": "Bazarr synchronisiert sie jetzt mit dem Video. Du bekommst Bescheid, wenn sie fertig sind.",
+  "Follow subtitle requests": "Untertitelanfragen verfolgen",
+  "Movies, TV, books, games, comics, music, manga, magazines, podcasts, YouTube channels and subtitles can be requested.": "Filme, Serien, Bücher, Spiele, Comics, Musik, Manga, Zeitschriften, Podcasts, YouTube-Kanäle und Untertitel können angefragt werden.",
+  "No subtitles yet: {name}": "Noch keine Untertitel: {name}",
+  "Say whether they're missing, wrong or out of sync.": "Gib an, ob sie fehlen, falsch oder nicht synchron sind.",
+  "Say which movie.": "Gib an, welcher Film.",
+  "Say which show, season and episode.": "Gib an, welche Serie, Staffel und Folge.",
+  "Season {season}, episode {episode}: {what}": "Staffel {season}, Folge {episode}: {what}",
+  "Subtitle languages come from the server's Bazarr, once an admin connects it. Asking for subtitles has Bazarr search the subtitle sites the owner set up in it, by the movie or episode; nothing about you is sent.": "Die Untertitelsprachen kommen vom Bazarr des Servers, sobald ein Admin es verbunden hat. Wenn du Untertitel anfragst, durchsucht Bazarr die Untertitel-Seiten, die der Besitzer darin eingerichtet hat, nach dem Film oder der Folge; nichts über dich wird geschickt.",
+  "Subtitles can't be requested yet: an admin connects Bazarr on the Settings page.": "Untertitel können noch nicht angefragt werden: Ein Admin verbindet Bazarr in den Einstellungen.",
+  "That request is missing what Bazarr needs. Decline it and ask again.": "In dieser Anfrage fehlt etwas, das Bazarr braucht. Lehne sie ab und frag noch mal an.",
+  "That's {units} subtitle requests, but you have {remaining} of your {n} subtitle request for the last day left.|That's {units} subtitle requests, but you have {remaining} of your {n} subtitle requests for the last day left.": {
+    "one": "Das sind {units} Untertitelanfragen, aber von deinem Limit von {n} Untertitelanfrage für den letzten Tag sind nur noch {remaining} übrig.",
+    "other": "Das sind {units} Untertitelanfragen, aber von deinem Limit von {n} Untertitelanfragen für den letzten Tag sind nur noch {remaining} übrig."
+  },
+  "That's {units} subtitle requests, but you have {remaining} of your {n} subtitle request for the last {days} days left.|That's {units} subtitle requests, but you have {remaining} of your {n} subtitle requests for the last {days} days left.": {
+    "one": "Das sind {units} Untertitelanfragen, aber von deinem Limit von {n} Untertitelanfrage in den letzten {days} Tagen sind nur noch {remaining} übrig.",
+    "other": "Das sind {units} Untertitelanfragen, aber von deinem Limit von {n} Untertitelanfragen in den letzten {days} Tagen sind nur noch {remaining} übrig."
+  },
+  "The {language} subtitle file isn't there any more.": "Die Untertiteldatei auf {language} ist nicht mehr da.",
+  "There are no {language} subtitles to fix. Ask for them as missing.": "Es gibt keine Untertitel auf {language}, die korrigiert werden könnten. Frag sie als fehlend an.",
+  "They're in. Pick them in your player's subtitles menu.": "Sie sind da. Wähl sie im Untertitelmenü deines Players aus.",
+  "They're synced with the video now. Pick them in your player's subtitles menu.": "Sie sind jetzt mit dem Video synchronisiert. Wähl sie im Untertitelmenü deines Players aus.",
+  "Those {language} subtitles are inside the video, so they can't be synced. Say they're wrong to get a separate file.": "Diese Untertitel auf {language} sind im Video enthalten und können deshalb nicht synchronisiert werden. Gib an, dass sie falsch sind, um eine separate Datei zu bekommen.",
+  "You asked for those already. They're on your My requests.": "Du hast sie schon angefragt. Sie stehen unter deinen Anfragen.",
+  "You've used your {n} subtitle request for the last day. The next one frees up {when}.|You've used your {n} subtitle requests for the last day. The next one frees up {when}.": {
+    "one": "Du hast dein Limit von {n} Untertitelanfrage für den letzten Tag erreicht. Die nächste wird frei: {when}.",
+    "other": "Du hast dein Limit von {n} Untertitelanfragen für den letzten Tag erreicht. Die nächste wird frei: {when}."
+  },
+  "You've used your {n} subtitle request for the last day.|You've used your {n} subtitle requests for the last day.": {
+    "one": "Du hast dein Limit von {n} Untertitelanfrage für den letzten Tag erreicht.",
+    "other": "Du hast dein Limit von {n} Untertitelanfragen für den letzten Tag erreicht."
+  },
+  "You've used your {n} subtitle request for the last {days} days. The next one frees up {when}.|You've used your {n} subtitle requests for the last {days} days. The next one frees up {when}.": {
+    "one": "Du hast dein Limit von {n} Untertitelanfrage in den letzten {days} Tagen erreicht. Die nächste wird frei: {when}.",
+    "other": "Du hast dein Limit von {n} Untertitelanfragen in den letzten {days} Tagen erreicht. Die nächste wird frei: {when}."
+  },
+  "You've used your {n} subtitle request for the last {days} days.|You've used your {n} subtitle requests for the last {days} days.": {
+    "one": "Du hast dein Limit von {n} Untertitelanfrage in den letzten {days} Tagen erreicht.",
+    "other": "Du hast dein Limit von {n} Untertitelanfragen in den letzten {days} Tagen erreicht."
+  },
+  "Your account can't ask for subtitles.": "Dein Konto kann keine Untertitel anfragen.",
+  "Your account isn't set up to request subtitles.": "Dein Konto ist nicht dafür eingerichtet, Untertitel anzufragen.",
+  "movie, tv, book, game, comic, music, manga, magazine, podcast, youtube or subtitles": "movie, tv, book, game, comic, music, manga, magazine, podcast, youtube oder subtitles",
+  "{language} subtitles are there already. Say they're wrong or out of sync instead.": "Untertitel auf {language} sind schon da. Gib stattdessen an, dass sie falsch oder nicht synchron sind.",
+  "{language} subtitles for {title}": "Untertitel auf {language} für {title}",
+  "{language} subtitles for {title} are already asked for.": "Untertitel auf {language} für {title} sind schon angefragt.",
+  "{language} subtitles for {title}, season {season} episode {episode}": "Untertitel auf {language} für {title}, Staffel {season} Folge {episode}",
+  "{language} subtitles, missing": "Untertitel auf {language}, fehlen",
+  "{language} subtitles, out of sync": "Untertitel auf {language}, nicht synchron",
+  "{language} subtitles, wrong": "Untertitel auf {language}, falsch"
 }

@@ -52,11 +52,36 @@ def test_every_server_starts_with_two_roles(app, ready, fakes):
     assert (manager["approve"], manager["see_others"]) == (True, True)
     assert (user["approve"], user["see_others"]) == (False, False)
     for role in (manager, user):
-        assert role["kinds"] == ["movie", "tv", "book", "game", "comic", "music", "manga"]
+        assert role["kinds"] == [
+            "movie",
+            "tv",
+            "book",
+            "game",
+            "comic",
+            "music",
+            "manga",
+            "magazine",
+            "podcast",
+            "youtube",
+            "subtitles",
+        ]
         assert all(role[k] for k in ("report", "better", "free", "along"))
         assert not any(role[k] for k in ("problems", "users", "settings"))
         assert role["limits"] == dict.fromkeys(
-            ["movie", "tv", "book", "game", "comic", "music", "manga"], None
+            [
+                "movie",
+                "tv",
+                "book",
+                "game",
+                "comic",
+                "music",
+                "manga",
+                "magazine",
+                "podcast",
+                "youtube",
+                "subtitles",
+            ],
+            None,
         )
     # The editor offers only the kinds that are set up.
     assert ready.get("/api/roles").json()["kinds"] == me(ready)["kinds"]
@@ -270,7 +295,13 @@ def test_old_roles_become_the_starting_ones(tmp_path):
         ))}  # fmt: skip
     assert got["boss"][:2] == ("admin", None)
     # The kid keeps their own auto-approve (every kind, so music too) and movie limit, ahead of the role's.
-    assert got["kid"] == ("user", ids["user"], "movie,tv,book,game,comic,music,manga", 5, None)
+    assert got["kid"] == (
+        "user",
+        ids["user"],
+        "movie,tv,book,game,comic,music,manga,magazine,podcast,youtube",
+        5,
+        None,
+    )
     assert got["mia"] == ("user", ids["manager"], None, None, 2)
 
 

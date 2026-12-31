@@ -537,6 +537,12 @@ describe('Request wording', () => {
     expect(what({ kind: 'movie', title: 'Up', year: 2009 })).toBe('Up (2009)');
     expect(what({ kind: 'manga', title: 'Harbor Lights', note: 'Manga · 3 volumes' }))
       .toBe('Harbor Lights (Manga · 3 volumes)');
+    // A podcast marked explicit says so in words.
+    expect(what({ kind: 'podcast', title: 'Harbor Nights', note: 'Podcast · new episodes', explicit: true }))
+      .toBe('Harbor Nights (Podcast · new episodes) · Explicit');
+    expect(what({ kind: 'podcast', title: 'Harbor Talk', note: 'Podcast · new episodes', explicit: false }))
+      .toBe('Harbor Talk (Podcast · new episodes)');
+    expect(what({ kind: 'youtube', title: 'Harbor Talk', note: 'YouTube channel' })).toBe('Harbor Talk (YouTube channel)');
   });
 });
 
@@ -1092,6 +1098,65 @@ describe('Connections', () => {
       await user.keyboard('{Escape}');
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     }
+  });
+
+  it('sets up Audiobookshelf with a podcast library, its folder and the episodes to keep', async () => {
+    const none = { url: null, api_key_set: false, ready: false };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': { audiobookshelf: none },
+      'GET /api/settings/tmdb': { key_set: false },
+      'POST /api/settings/services/audiobookshelf/test': {
+        version: '2.30.0', root_folders: [], quality_profiles: [],
+        libraries: [
+          { id: 'lib-a', name: 'Podcasts', folders: [{ id: 'fold-1', path: '/podcasts' }] },
+          { id: 'lib-b', name: 'Kids podcasts', folders: [{ id: 'fold-2', path: '/kids' }, { id: 'fold-3', path: '/more' }] },
+        ],
+      },
+      'PUT /api/settings/services/audiobookshelf': {
+        url: 'http://192.168.1.10:13378', library_id: 'lib-b', library_name: 'Kids podcasts', folder_id: 'fold-3',
+        folder_path: '/more', keep_episodes: 0, api_key_set: true, ready: true,
+      },
+      'GET /api/settings/reach': { audiobookshelf: { state: 'ok', since: null, why: null } },
+    });
+    renderAt('/settings/connections');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Set up Audiobookshelf' }));
+    const setUp = screen.getByRole('dialog', { name: 'Set up Audiobookshelf' });
+    expect(within(setUp).getByLabelText('Audiobookshelf address')).toHaveAttribute('placeholder', 'http://192.168.1.10:13378');
+    expect(within(setUp).getByText('Press Test to load its podcast libraries.')).toBeInTheDocument();
+    await user.type(within(setUp).getByLabelText('Audiobookshelf address'), 'http://192.168.1.10:13378');
+    await user.type(within(setUp).getByLabelText('Audiobookshelf API key'), 'pasted-key');
+    await user.click(within(setUp).getByRole('button', { name: 'Test' }));
+    expect(await within(setUp).findByText('Connected to Audiobookshelf 2.30.0.')).toBeInTheDocument();
+    expect(within(setUp).getByLabelText('Audiobookshelf folder')).toHaveDisplayValue('/podcasts');
+    // Another library: its own folders.
+    await user.selectOptions(within(setUp).getByLabelText('Audiobookshelf podcast library'), 'lib-b');
+    expect(within(setUp).getByLabelText('Audiobookshelf folder')).toHaveDisplayValue('/kids');
+    await user.selectOptions(within(setUp).getByLabelText('Audiobookshelf folder'), 'fold-3');
+    const keep = within(setUp).getByLabelText('Audiobookshelf episodes to keep');
+    expect(keep).toHaveValue('10');
+    await user.clear(keep);
+    await user.type(keep, 'lots');
+    expect(within(setUp).getByRole('button', { name: 'Save' })).toBeDisabled();
+    // It says why Save is off.
+    expect(keep).toHaveAccessibleDescription('Type a whole number from 0 to 1000.');
+    await user.clear(keep);
+    await user.type(keep, '0');
+    await user.click(within(setUp).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Saved.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'PUT', '/api/settings/services/audiobookshelf')).toEqual({
+      url: 'http://192.168.1.10:13378', api_key: 'pasted-key', library_id: 'lib-b', folder_id: 'fold-3', keep_episodes: 0,
+    });
+    expect(screen.getByText('Kids podcasts')).toBeInTheDocument();
+    expect(screen.getByText('/more')).toBeInTheDocument();
+    expect(screen.getByText('All of them')).toBeInTheDocument();
+    // Saved, Edit shows what's saved without a Test.
+    await user.click(screen.getByRole('button', { name: 'Edit Audiobookshelf' }));
+    const editing = screen.getByRole('dialog', { name: 'Edit Audiobookshelf' });
+    expect(within(editing).getByLabelText('Audiobookshelf podcast library')).toHaveDisplayValue('Kids podcasts');
+    expect(within(editing).getByLabelText('Audiobookshelf folder')).toHaveDisplayValue('/more');
+    expect(within(editing).getByLabelText('Audiobookshelf episodes to keep')).toHaveValue('0');
   });
 
   it('tests Radarr, loads its folders and saves without showing the key again', async () => {
@@ -4016,6 +4081,76 @@ describe('System', () => {
     expect(screen.getByRole('link', { name: 'Logs' })).toHaveAttribute('aria-current', 'page');
   });
 
+  it('System, Logs shows older lines, clears the list after asking, and offers the log files', async () => {
+    const line = (id, message) => ({ id, time: '2026-12-29T10:00:00', level: 'INFO', logger: 'requestarr', message });
+    let lines = { entries: [line(9, 'Newest line')], has_more: true };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/system/update': INFO.update,
+      'GET /api/system/logs': () => reply(200, lines),
+      'GET /api/system/logs?before_id=9': { entries: [line(3, 'Older line')], has_more: false },
+      'GET /api/system/logs/files': {
+        folder: '/data/logs',
+        files: [{ name: 'requestarr.log', size: 2048, modified: '2026-12-29T10:00:00+00:00' }],
+      },
+      'DELETE /api/system/logs': () => {
+        lines = { entries: [], has_more: false };
+        return reply(200, { cleared: 2 });
+      },
+    });
+    renderAt('/system/logs');
+    const user = userEvent.setup();
+    expect(await screen.findByText('Newest line')).toBeInTheDocument();
+    const file = await screen.findByRole('link', { name: 'Download requestarr.log' });
+    expect(file).toHaveAttribute('href', '/api/system/logs/files/requestarr.log');
+    expect(within(screen.getByRole('list', { name: 'Log files' })).getByText('2.0 KB')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Show older' }));
+    expect(await screen.findByText('Older line')).toBeInTheDocument();
+    expect(screen.getByText('Newest line')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Show older' })).not.toBeInTheDocument();
+
+    // Clear asks first; Cancel leaves the list alone.
+    await user.click(screen.getByRole('button', { name: 'Clear' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Clear the log list?' });
+    expect(dialog).toHaveTextContent('The log files are kept.');
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(fetchMock.mock.calls.some(([, i]) => i?.method === 'DELETE')).toBe(false);
+    await user.click(screen.getByRole('button', { name: 'Clear' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Clear' }));
+    expect(await screen.findByText('Nothing logged yet.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Download requestarr.log' })).toBeInTheDocument();
+    // Focus doesn't drop to the page when Clear's own button goes quiet.
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Logs', level: 2 })).toHaveFocus());
+  });
+
+  it('System, Logs drops a late Show older reply once the level changes, and says when log files are off', async () => {
+    const line = (id, level, message) => ({ id, time: '2026-12-29T10:00:00+00:00', level, logger: 'requestarr', message });
+    let answerOlder;
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/system/update': INFO.update,
+      'GET /api/system/logs': { entries: [line(9, 'INFO', 'Newest line')], has_more: true },
+      'GET /api/system/logs?before_id=9': () => new Promise((resolve) => { answerOlder = resolve; }),
+      'GET /api/system/logs?level=ERROR': { entries: [line(8, 'ERROR', 'Only the error')], has_more: false },
+      'GET /api/system/logs/files': { folder: null, files: [] },
+    });
+    renderAt('/system/logs');
+    const user = userEvent.setup();
+    expect(await screen.findByText('Newest line')).toBeInTheDocument();
+    expect(await screen.findByText("Log files are off: Requestarr can't write in its data folder.")).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Show older' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Level' }), 'ERROR');
+    expect(await screen.findByText('Only the error')).toBeInTheDocument();
+    // The older lines of every level come too late: they're dropped.
+    answerOlder(await reply(200, { entries: [line(3, 'INFO', 'Old info line')], has_more: false }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText('Old info line')).not.toBeInTheDocument();
+    expect(screen.getByText('Only the error')).toBeInTheDocument();
+    expect(screen.queryByText('Newest line')).not.toBeInTheDocument();
+  });
+
   it('shows admins a banner for a newer release, until they hide it', async () => {
     mockFetch({
       'GET /api/auth/status': status(boss),
@@ -4518,6 +4653,31 @@ describe('Admin work a role can do', () => {
 });
 
 describe('Roles', () => {
+  it('hides explicit podcasts for a role that asks for podcasts, with what the label means', async () => {
+    const teensReply = {
+      roles: [roleOf({ id: 3, name: 'Kids', kinds: ['movie'] }), roleOf({ id: 4, name: 'Teens', kinds: ['movie', 'podcast'] })],
+      kinds: ['movie', 'podcast'],
+    };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/roles': teensReply,
+      'PATCH /api/roles/4': (init) => reply(200, { ...teensReply.roles[1], ...JSON.parse(init.body) }),
+    });
+    renderAt('/settings/roles');
+    const user = userEvent.setup();
+    const teens = await screen.findByRole('region', { name: 'Teens role' });
+    const kids = screen.getByRole('region', { name: 'Kids role' });
+    // Only a role that asks for podcasts has it.
+    expect(within(kids).queryByLabelText('Hide explicit podcasts (Kids)')).toBeNull();
+    const hide = within(teens).getByLabelText('Hide explicit podcasts (Teens)');
+    expect(hide).not.toBeChecked();
+    expect(within(teens).getByText("Uses the podcast's own label. Many ordinary shows are marked explicit for swearing.")).toBeInTheDocument();
+    await user.click(hide);
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await vi.waitFor(() => expect(bodyOf(fetchMock, 'PATCH', '/api/roles/4').hide_explicit).toBe(true));
+  });
+
   it('lists the roles and changes one', async () => {
     const fetchMock = mockFetch({
       'GET /api/auth/status': status(boss),
@@ -4543,9 +4703,9 @@ describe('Roles', () => {
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
     await vi.waitFor(() => expect(bodyOf(fetchMock, 'PATCH', '/api/roles/3')).toEqual({
       name: 'Kids', kinds: ['movie', 'tv'], auto_kinds: ['movie'],
-      limits: { movie: 2, tv: null, book: null, game: null, comic: null, music: null, manga: null },
+      limits: { movie: 2, tv: null, book: null, game: null, comic: null, music: null, manga: null, magazine: null, podcast: null, youtube: null, subtitles: null },
       approve: false, see_others: false, report: true, better: true, free: true, along: true, advanced: true,
-      problems: false, users: false, settings: false, four_k: false, auto_4k_kinds: [],
+      problems: false, users: false, settings: false, four_k: false, auto_4k_kinds: [], hide_explicit: false,
     }));
     expect(await screen.findByRole('button', { name: 'No changes' })).toBeDisabled();
     // Starting roles can't be removed.
@@ -5340,16 +5500,20 @@ describe('Search as you type', () => {
       [live('comic')]: () => reply(502, { detail: "Bindarr isn't answering." }),
       [live('music')]: [],
       [live('manga')]: [],
+      [live('magazine')]: [],
+      [live('podcast')]: [],
       [live('person')]: [],
       'POST /api/searches': () => reply(204),
     });
     renderAt('/search');
     const user = userEvent.setup();
     expect(await screen.findByRole('button', { name: 'All' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByLabelText('Search')).toHaveAttribute('placeholder', 'Search movies, TV, books, games, comics, music, manga and people');
+    expect(screen.getByLabelText('Search')).toHaveAttribute(
+      'placeholder', 'Search movies, TV, books, games, comics, music, manga, magazines, podcasts and people',
+    );
     await user.type(screen.getByLabelText('Search'), 'dune');
     // At once: a row of grey cards for each kind, before typing has even paused.
-    expect(screen.getAllByTestId('searching')).toHaveLength(8);
+    expect(screen.getAllByTestId('searching')).toHaveLength(10);
     expect(screen.getByRole('button', { name: 'Searching…' })).toBeInTheDocument();
     // No Search press: the rows fill in on their own.
     const movies = await screen.findByRole('region', { name: 'Movies' }, LONG);
@@ -5359,8 +5523,10 @@ describe('Search as you type', () => {
     await screen.findByText('2 results', {}, LONG);
     // A source that failed says so in its own row; empty and unset ones don't show.
     expect(within(screen.getByRole('region', { name: 'Comics' })).getByText("Couldn't search comics right now: Bindarr isn't answering.")).toBeInTheDocument();
-    for (const name of ['Books', 'Games', 'Music', 'Manga', 'People']) expect(screen.queryByRole('region', { name })).toBeNull();
-    expect(searched(fetchMock)).toBe(8);
+    for (const name of ['Books', 'Games', 'Music', 'Manga', 'Magazines', 'Podcasts', 'People']) {
+      expect(screen.queryByRole('region', { name })).toBeNull();
+    }
+    expect(searched(fetchMock)).toBe(10);
     // Settled words go into recent searches as one "All" search.
     await vi.waitFor(() => expect(bodyOf(fetchMock, 'POST', '/api/searches')).toEqual({ kind: 'all', q: 'dune', platform: null, found: 2 }), LONG);
 
@@ -5379,7 +5545,7 @@ describe('Search as you type', () => {
     await user.click(screen.getByRole('button', { name: 'All' }));
     expect(screen.getByRole('button', { name: 'Movies' })).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByText("Couldn't search comics right now: Bindarr isn't answering.")).toBeInTheDocument();
-    expect(searched(fetchMock)).toBe(8);
+    expect(searched(fetchMock)).toBe(10);
   });
 
   it('only shows the newest words, and asks for a filter picked before typing', async () => {
@@ -7723,5 +7889,399 @@ describe('Manga', () => {
     const user = userEvent.setup();
     await user.type(await screen.findByLabelText('Search'), 'harbor');
     expect(await screen.findByText(/Manga can't be asked for yet\./, {}, LONG)).toBeInTheDocument();
+  });
+});
+
+describe('Magazines', () => {
+  const LONG = { timeout: 3000 };
+  const magazine = (key, title, extra = {}) => ({
+    kind: 'magazine', provider: 'name', foreign_id: key, title, poster: null, publisher: null, overview: null,
+    issues: 0, have: 0, latest_issue: null, in_bindarr: false, requested: false, ask: false, state: 'none', ...extra,
+  });
+
+  it('shows the magazines Bindarr has, then asks for the name as typed', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['magazine'] },
+      'GET /api/searches': [],
+      'GET /api/search?kind=magazine&q=harbor&keep=false': [
+        magazine('harbor-monthly', 'Harbor Monthly', { in_bindarr: true, have: 4, publisher: 'Bay Press', state: 'available' }),
+        magazine('harbor', 'harbor', { ask: true }),
+      ],
+      'POST /api/searches': () => reply(204),
+      'POST /api/requests': () => reply(201, { id: 7, kind: 'magazine', title: 'harbor', status: 'pending' }),
+    });
+    renderAt('/search');
+    const filters = await screen.findByRole('group', { name: 'What to search' });
+    expect(within(filters).getAllByRole('button').map((b) => b.textContent)).toEqual(['All', 'Magazines']);
+    expect(screen.getByLabelText('Search')).toHaveAttribute('placeholder', "Type a magazine's name");
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText('Search'), 'harbor');
+    expect(await screen.findByText('Bay Press · 4 issues on the server', {}, LONG)).toBeInTheDocument();
+    const monthly = screen.getByRole('heading', { name: 'Harbor Monthly' }).closest('li');
+    expect(within(monthly).queryByRole('button', { name: 'Request' })).toBeNull();
+    expect(within(monthly).getByRole('img', { name: 'Magazine' })).toBeInTheDocument();
+    const typed = screen.getByRole('heading', { name: 'harbor' }).closest('li');
+    expect(within(typed).getByText("Ask for it by this name: new issues come once it's approved")).toBeInTheDocument();
+    await user.click(within(typed).getByRole('button', { name: 'Request' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('harbor is requested and waits for approval.');
+    // Only the name: the server makes the id from it.
+    expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({ kind: 'magazine', name: 'harbor' });
+  });
+});
+
+describe('Podcasts', () => {
+  const LONG = { timeout: 3000 };
+  const podcast = (id, title, extra = {}) => ({
+    kind: 'podcast', provider: 'itunes', foreign_id: id, title, author: null, poster: null, overview: null,
+    genres: [], episodes: 0, explicit: false, have: 0, in_audiobookshelf: false, item_id: null,
+    requested: false, state: 'none', ...extra,
+  });
+
+  it("shows Apple's podcasts with their Explicit mark, and asks by Apple's number", async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['podcast'] },
+      'GET /api/searches': [],
+      'GET /api/search?kind=podcast&q=harbor&keep=false': [
+        podcast('1001', 'Harbor Talk', { author: 'Bay Radio', genres: ['Society & Culture'], episodes: 120 }),
+        podcast('1002', 'Harbor Nights', { author: 'Late Crew', episodes: 1, explicit: true }),
+        podcast('1003', 'Harbor Garden', { in_audiobookshelf: true, have: 2, state: 'available', item_id: 'li-1' }),
+      ],
+      'POST /api/searches': () => reply(204),
+      'POST /api/requests': () => reply(201, { id: 8, kind: 'podcast', title: 'Harbor Talk', status: 'pending' }),
+    });
+    renderAt('/search');
+    const filters = await screen.findByRole('group', { name: 'What to search' });
+    expect(within(filters).getAllByRole('button').map((b) => b.textContent)).toEqual(['All', 'Podcasts']);
+    expect(screen.getByLabelText('Search')).toHaveAttribute('placeholder', 'Find a podcast');
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText('Search'), 'harbor');
+    expect(await screen.findByText('by Bay Radio · Society & Culture · 120 episodes', {}, LONG)).toBeInTheDocument();
+    expect(screen.getByText('by Late Crew · 1 episode · Explicit')).toBeInTheDocument();
+    const talk = screen.getByRole('heading', { name: 'Harbor Talk' }).closest('li');
+    expect(within(talk).getByRole('img', { name: 'Podcast' })).toBeInTheDocument();
+    // In words, not only a letter.
+    expect(within(screen.getByRole('heading', { name: 'Harbor Nights' }).closest('li')).getByText(/Explicit/)).toBeInTheDocument();
+    const garden = screen.getByRole('heading', { name: 'Harbor Garden' }).closest('li');
+    expect(within(garden).queryByRole('button', { name: 'Request' })).toBeNull();
+    await user.click(within(talk).getByRole('button', { name: 'Request' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Harbor Talk is requested and waits for approval.');
+    expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({
+      kind: 'podcast', provider: 'itunes', foreign_id: '1001', name: 'Harbor Talk',
+    });
+  });
+});
+
+describe('YouTube channels', () => {
+  const channel = (id, extra = {}) => ({
+    id, kind: 'youtube', title: 'Harbor Talk', note: 'YouTube channel', year: null, status: 'approved', user: 'kid',
+    error: null, channel: 'https://www.youtube.com/@harbortalk', pinchflat: 'http://pinchflat.test:8945', ...extra,
+  });
+
+  it('asks for a channel by its address and name when only YouTube is set up', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['youtube'] },
+      'GET /api/searches': [],
+      'POST /api/requests': () => reply(201, { id: 9, kind: 'youtube', title: 'Harbor Talk', status: 'pending' }),
+    });
+    renderAt('/search');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Ask for a YouTube channel' }));
+    const form = screen.getByRole('form', { name: 'Ask for a YouTube channel' });
+    // Neither: said at once, nothing sent.
+    await user.click(within(form).getByRole('button', { name: 'Ask for it' }));
+    expect(within(form).getByRole('alert')).toHaveTextContent("Paste the channel's address, or type its name.");
+    expect(fetchMock.mock.calls.some(([, i]) => i && i.method === 'POST')).toBe(false);
+    await user.type(within(form).getByLabelText("Channel's address"), ' https://www.youtube.com/@HarborTalk ');
+    await user.type(within(form).getByLabelText("Channel's name"), 'Harbor Talk');
+    await user.click(within(form).getByRole('button', { name: 'Ask for it' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Harbor Talk is requested and waits for approval.');
+    expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({
+      kind: 'youtube', link: 'https://www.youtube.com/@HarborTalk', name: 'Harbor Talk',
+    });
+    expect(screen.queryByRole('form', { name: 'Ask for a YouTube channel' })).toBeNull();
+  });
+
+  it("isn't a search filter, and shows under the search box with other kinds", async () => {
+    mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['movie', 'youtube'] },
+      'GET /api/searches': [],
+    });
+    renderAt('/search');
+    const filters = await screen.findByRole('group', { name: 'What to search' });
+    expect(within(filters).getAllByRole('button').map((b) => b.textContent)).toEqual(['All', 'Movies', 'People']);
+    expect(screen.getByRole('button', { name: 'Ask for a YouTube channel' })).toBeInTheDocument();
+  });
+
+  it('lists approved channels to add, with Pinchflat and Mark done', async () => {
+    let added = false;
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/requests?status=pending': [],
+      'GET /api/requests?status=failed': [],
+      'GET /api/requests?status=removed': [],
+      'GET /api/requests?status=approved&kind=youtube': () => reply(200, added ? [] : [channel(9)]),
+      // Listed once: not again under Recent requests.
+      'GET /api/requests?limit=50': () => reply(200, added ? [] : [channel(9)]),
+      'POST /api/requests/9/done': () => {
+        added = true;
+        return reply(200, channel(9, { status: 'available' }));
+      },
+    });
+    renderAt('/approvals');
+    const card = (await screen.findByRole('heading', { name: 'YouTube channels to add' })).closest('.card');
+    expect(screen.queryByRole('heading', { name: 'Recent requests' })).toBeNull();
+    expect(within(card).getByRole('link', { name: 'https://www.youtube.com/@harbortalk' }))
+      .toHaveAttribute('href', 'https://www.youtube.com/@harbortalk');
+    expect(within(card).getByRole('link', { name: 'Open Pinchflat to add Harbor Talk' }))
+      .toHaveAttribute('href', 'http://pinchflat.test:8945');
+    await userEvent.setup().click(within(card).getByRole('button', { name: 'Mark Harbor Talk done' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'YouTube channels to add' })).toBeNull());
+    expect(fetchMock.mock.calls.some(([u, i]) => u === '/api/requests/9/done' && i.method === 'POST')).toBe(true);
+  });
+
+  it("declines a channel that can't be found, with a reason", async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/requests?status=pending': [],
+      'GET /api/requests?status=failed': [],
+      'GET /api/requests?status=removed': [],
+      'GET /api/requests?status=approved&kind=youtube': [channel(9)],
+      'GET /api/requests?limit=50': [],
+      'POST /api/requests/9/decline': channel(9, { status: 'declined' }),
+    });
+    renderAt('/approvals');
+    const card = (await screen.findByRole('heading', { name: 'YouTube channels to add' })).closest('.card');
+    const user = userEvent.setup();
+    await user.click(within(card).getAllByRole('button', { name: 'Decline' })[0]);
+    await user.type(within(card).getByLabelText('Why decline Harbor Talk'), 'No such channel.');
+    await user.click(within(card).getAllByRole('button', { name: 'Decline' })[1]);
+    await waitFor(() => expect(bodyOf(fetchMock, 'POST', '/api/requests/9/decline')).toEqual({ reason: 'No such channel.' }));
+  });
+
+  it('shows a channel in another alphabet readable, and links it encoded', async () => {
+    const link = 'https://www.youtube.com/@%E3%83%8F%E3%83%BC%E3%83%90%E3%83%BC';
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/requests?status=pending': [],
+      'GET /api/requests?status=failed': [],
+      'GET /api/requests?status=removed': [],
+      'GET /api/requests?status=approved&kind=youtube': [channel(9, { channel: link, pinchflat: null })],
+      'GET /api/requests?limit=50': [],
+    });
+    renderAt('/approvals');
+    const card = (await screen.findByRole('heading', { name: 'YouTube channels to add' })).closest('.card');
+    const shown = within(card).getByRole('link', { name: 'https://www.youtube.com/@\u30cf\u30fc\u30d0\u30fc' });
+    expect(shown).toHaveAttribute('href', link);
+    // No Pinchflat address saved: the words still fit.
+    expect(within(card).getByText(/by hand, in Pinchflat or another tool/)).toBeInTheDocument();
+  });
+
+  it("says why a channel couldn't be marked done", async () => {
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/requests?status=pending': [],
+      'GET /api/requests?status=failed': [],
+      'GET /api/requests?status=removed': [],
+      'GET /api/requests?status=approved&kind=youtube': [channel(9, { pinchflat: null })],
+      'GET /api/requests?limit=50': [],
+      'POST /api/requests/9/done': () => reply(409, { detail: 'Only approved YouTube channels can be marked done.' }),
+    });
+    renderAt('/approvals');
+    const card = (await screen.findByRole('heading', { name: 'YouTube channels to add' })).closest('.card');
+    // No Pinchflat address saved: no link to it.
+    expect(within(card).queryByRole('link', { name: /Open Pinchflat/ })).toBeNull();
+    await userEvent.setup().click(within(card).getByRole('button', { name: 'Mark Harbor Talk done' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Only approved YouTube channels can be marked done.');
+  });
+
+  it('turns YouTube channel requests on under Connections, with an optional Pinchflat address', async () => {
+    let saved = false;
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': () => reply(200, { ...status(boss), kinds: saved ? ['movie', 'youtube'] : ['movie'] }),
+      'GET /api/alerts/count': { unread: 0 },
+      'GET /api/settings/services': {},
+      'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
+      'GET /api/settings/links': { arcadarr: '', bookend: '', arcadarr_default: null },
+      'GET /api/settings/youtube': { on: false, pinchflat: '' },
+      'PUT /api/settings/youtube': () => {
+        saved = true;
+        return reply(200, { on: true, pinchflat: 'http://pinchflat.test:8945' });
+      },
+    });
+    renderAt('/settings/connections');
+    const user = userEvent.setup();
+    const card = await screen.findByRole('form', { name: 'YouTube channels' });
+    // Off unless turned on, and it says a person adds each channel.
+    const take = await within(card).findByRole('checkbox', { name: 'Take requests for YouTube channels' });
+    expect(take).not.toBeChecked();
+    expect(within(card).getByText(/someone adds each channel by hand/)).toBeInTheDocument();
+    // Links has no Pinchflat box.
+    expect(within(screen.getByRole('form', { name: 'Links' })).queryByText('Pinchflat')).toBeNull();
+    await user.click(take);
+    await user.type(within(card).getByLabelText('Pinchflat address (optional)'), 'http://pinchflat.test:8945');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText('Saved.')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'PUT', '/api/settings/youtube')).toEqual({ on: true, pinchflat: 'http://pinchflat.test:8945' });
+    expect(within(card).getByRole('checkbox', { name: 'Take requests for YouTube channels' })).toBeChecked();
+    // What's set up is read again, so YouTube shows at once.
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([u]) => u === '/api/auth/status').length).toBeGreaterThan(1));
+  });
+});
+
+describe('Subtitles', () => {
+  const movie = {
+    kind: 'movie', tmdb_id: 603, title: 'The Matrix', original_title: null, year: 1999, date: '1999-03-30',
+    tagline: null, overview: 'A hacker.', poster: null, backdrop: null, genres: [], rating: null, votes: 0,
+    tmdb_status: 'Released', trailer: null, imdb_id: 'tt0133093', runtime: 136, certification: null,
+    requestable: true, state: 'available', mine: false, joinable: false, cast: [], crew: [],
+  };
+  const there = {
+    on_server: true,
+    have: [
+      { code: 'en', name: 'English', file: true, inside: false },
+      { code: 'de', name: 'German', file: false, inside: true },
+    ],
+    missing: [{ code: 'fr', name: 'French' }],
+  };
+  const languages = [
+    { code: 'en', name: 'English', enabled: true },
+    { code: 'fr', name: 'French', enabled: true },
+    { code: 'de', name: 'German', enabled: false },
+  ];
+
+  it('shows a movie’s languages and asks for a missing one', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['movie', 'subtitles'] },
+      'GET /api/title/movie/603': movie,
+      'GET /api/subtitles/movie/603': there,
+      'GET /api/subtitles/languages': languages,
+      'POST /api/requests': () => reply(201, { id: 9, kind: 'subtitles', title: 'The Matrix', note: 'French subtitles, missing', status: 'pending' }),
+    });
+    renderAt('/title/movie/603');
+    const user = userEvent.setup();
+    const part = await screen.findByRole('region', { name: 'Subtitles' });
+    expect(part).toHaveTextContent('Subtitles: English, German (in the video)');
+    expect(part).toHaveTextContent('Missing: French');
+    await user.click(within(part).getByRole('button', { name: 'Ask about subtitles' }));
+    const form = within(part).getByRole('form', { name: 'Ask for subtitles for The Matrix' });
+    // A missing language is only ever missing.
+    expect(within(form).getByLabelText('Language')).toHaveValue('fr');
+    expect(within(form).getAllByRole('radio').map((r) => r.value)).toEqual(['missing']);
+    // One there as a file: wrong or out of sync; inside the video: only wrong.
+    await user.selectOptions(within(form).getByLabelText('Language'), 'en');
+    expect(within(form).getAllByRole('radio').map((r) => r.value)).toEqual(['wrong', 'sync']);
+    await user.selectOptions(within(form).getByLabelText('Language'), 'de');
+    expect(within(form).getAllByRole('radio').map((r) => r.value)).toEqual(['wrong']);
+    await user.selectOptions(within(form).getByLabelText('Language'), 'fr');
+    await user.click(within(form).getByRole('button', { name: 'Ask for subtitles' }));
+    expect(await within(part).findByRole('status')).toHaveTextContent('Asked for: French subtitles, missing. It waits for approval.');
+    expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({
+      kind: 'subtitles', tmdb_id: 603, subtitles: { media: 'movie', language: 'fr', problem: 'missing' },
+    });
+  });
+
+  it('shows nothing and asks Bazarr nothing while subtitles aren’t set up', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['movie'] },
+      'GET /api/title/movie/603': movie,
+      'GET /api/subtitles/movie/603': there,
+    });
+    renderAt('/title/movie/603');
+    expect(await screen.findByRole('heading', { level: 1, name: 'The Matrix' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Subtitles' })).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([u]) => String(u).startsWith('/api/subtitles'))).toBe(false);
+  });
+
+  it('offers asking for a movie on the server with none listed, and skips one not on it', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['movie', 'subtitles'] },
+      'GET /api/title/movie/603': movie,
+      'GET /api/title/movie/604': { ...movie, tmdb_id: 604, title: 'The Matrix Reloaded', state: 'none' },
+      'GET /api/subtitles/movie/603': { on_server: true, have: [], missing: [] },
+      'GET /api/subtitles/languages': languages,
+      'POST /api/requests': () => reply(201, { id: 9, kind: 'subtitles', title: 'The Matrix', note: 'English subtitles, missing', status: 'approved' }),
+    });
+    const { unmount } = renderAt('/title/movie/603');
+    const user = userEvent.setup();
+    const part = await screen.findByRole('region', { name: 'Subtitles' });
+    expect(part).toHaveTextContent('No subtitles yet');
+    await user.click(within(part).getByRole('button', { name: 'Ask about subtitles' }));
+    const form = within(part).getByRole('form', { name: 'Ask for subtitles for The Matrix' });
+    // The first of Bazarr's languages once they're in.
+    await waitFor(() => expect(within(form).getByLabelText('Language')).toHaveValue('en'));
+    await user.click(within(form).getByRole('button', { name: 'Ask for subtitles' }));
+    expect(await within(part).findByRole('status')).toHaveTextContent('Bazarr is on it now.');
+    expect(bodyOf(fetchMock, 'POST', '/api/requests').subtitles).toEqual({ media: 'movie', language: 'en', problem: 'missing' });
+    unmount();
+    renderAt('/title/movie/604');
+    expect(await screen.findByRole('heading', { level: 1, name: 'The Matrix Reloaded' })).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([u]) => u === '/api/subtitles/movie/604')).toBe(false);
+  });
+
+  it('shows each episode’s languages in an open season and asks for one', async () => {
+    const show = {
+      kind: 'tv', tmdb_id: 1396, tvdb_id: 81189, title: 'Breaking Bad', original_title: null, year: 2008,
+      tagline: null, overview: null, poster: null, backdrop: null, genres: [], rating: null, votes: 0,
+      tmdb_status: 'Ended', trailer: null, imdb_id: null, runtime: null, certification: null, season_count: 1,
+      episode_count: 2, requestable: true, state: 'partial', mine: false, joinable: false, cast: [], crew: [],
+      seasons: [{ number: 1, name: 'Season 1', state: 'partial', complete: false, mine: false, joinable: false }],
+    };
+    const ep = (episode, title) => ({
+      episode, title, air_date: '2008-01-20', badge: { stage: 'available' }, has_file: true, free: false, mine: false, joinable: false,
+    });
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['tv', 'subtitles'] },
+      'GET /api/title/tv/1396': show,
+      'GET /api/title/tvdb/81189/season/1?tmdb_id=1396': { season: 1, in_library: true, missing: 0, episodes: [ep(1, 'Pilot'), ep(2, "Cat's in the Bag")] },
+      'GET /api/subtitles/tv/81189/season/1': { episodes: { 1: there, 2: { have: [], missing: [{ code: 'en', name: 'English' }] } } },
+      'GET /api/subtitles/languages': languages,
+      'POST /api/requests': () => reply(201, { id: 9, kind: 'subtitles', title: 'Breaking Bad', note: 'Season 1, episode 2: English subtitles, missing', status: 'pending' }),
+    });
+    renderAt('/title/tv/1396');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Season 1 episodes' }));
+    const list = await screen.findByRole('list', { name: 'Season 1 episodes' });
+    expect(await within(list).findByText('Subtitles: English, German (in the video)')).toBeInTheDocument();
+    expect(within(list).getByText('Missing: English')).toBeInTheDocument();
+    await user.click(within(list).getByRole('button', { name: 'Ask about subtitles for episode 2' }));
+    const form = within(list).getByRole('form', { name: 'Ask for subtitles for episode 2' });
+    await user.click(within(form).getByRole('button', { name: 'Ask for subtitles' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Asked for: Season 1, episode 2: English subtitles, missing. It waits for approval.');
+    expect(bodyOf(fetchMock, 'POST', '/api/requests')).toEqual({
+      kind: 'subtitles', tvdb_id: 81189, subtitles: { media: 'episode', season: 1, episode: 2, language: 'en', problem: 'missing' },
+    });
+  });
+
+  it('shows nothing when Bazarr has nothing to say', async () => {
+    mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['movie', 'subtitles'] },
+      'GET /api/title/movie/603': movie,
+      'GET /api/subtitles/movie/603': {},
+    });
+    renderAt('/title/movie/603');
+    expect(await screen.findByRole('heading', { level: 1, name: 'The Matrix' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Loading…')).not.toBeInTheDocument());
+    expect(screen.queryByRole('region', { name: 'Subtitles' })).not.toBeInTheDocument();
+  });
+
+  it('shows the languages on My requests and warns about a file Bazarr didn’t make', async () => {
+    const ready = { id: 4, kind: 'movie', title: 'The Matrix', year: 1999, tmdb_id: 603, status: 'available', poster: null, user_id: 2, created_at: '2026-12-30T10:00:00Z' };
+    const asked = {
+      id: 5, kind: 'subtitles', title: 'The Matrix', note: 'Spanish subtitles, wrong', status: 'pending', poster: null, user_id: 2,
+      created_at: '2026-12-30T11:00:00Z',
+      subtitles: { media: 'movie', language: 'es', problem: 'wrong', tmdb_id: 603, bazarr_made: false },
+    };
+    const fetchMock = mockFetch({
+      'GET /api/auth/status': { ...status(kid), kinds: ['movie', 'subtitles'] },
+      [MINE]: minePage([asked, ready]),
+      'POST /api/subtitles/requests': { 4: there },
+    });
+    renderAt('/requests');
+    expect(await screen.findByText('Subtitles: English, German (in the video)')).toBeInTheDocument();
+    expect(screen.getByText('Missing: French')).toBeInTheDocument();
+    expect(bodyOf(fetchMock, 'POST', '/api/subtitles/requests')).toEqual({ ids: [4] });
+    expect(screen.getByText(/Bazarr didn't make these subtitles/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'The Matrix (Spanish subtitles, wrong)' })).toHaveAttribute('href', '/title/movie/603');
   });
 });

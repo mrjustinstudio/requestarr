@@ -360,7 +360,7 @@ def starting_roles(conn: Connection) -> None:
     """The two roles every server starts with, as the old roles were:
     Request manager approves and sees everyone's requests, User doesn't.
     Both can ask for every kind and use every feature."""
-    every = "movie,tv,book,game,comic,music,manga"
+    every = "movie,tv,book,game,comic,music,manga,magazine,podcast,youtube,subtitles"
     now = conn.execute(text("SELECT CURRENT_TIMESTAMP")).scalar()
     for key, name, approve in (("manager", "Request manager", 1), ("user", "User", 0)):
         if conn.execute(text("SELECT 1 FROM roles WHERE key = :k"), {"k": key}).first():
@@ -469,6 +469,164 @@ def step_25_alerts_by_sign_in(conn: Connection) -> None:
         conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{table}_sign_in_id ON {table} (sign_in_id)"))
 
 
+def step_26_magazines(conn: Connection) -> None:
+    """Magazines through Bindarr: a Magazines limit for roles and profiles,
+    and a server default, the same as their Comics limit. Roles that could
+    ask for every kind can ask for magazines too, and what auto-approved
+    every kind auto-approves magazines. A role narrowed to a few kinds stays
+    as it was: an admin adds magazines to it."""
+    _add_column(conn, "roles", "limit_magazine", "INTEGER")
+    _add_column(conn, "users", "limit_magazine", "INTEGER")
+    conn.execute(text("UPDATE roles SET limit_magazine = limit_comic WHERE limit_magazine IS NULL"))
+    conn.execute(text("UPDATE users SET limit_magazine = limit_comic WHERE limit_magazine IS NULL"))
+    conn.execute(
+        text(
+            "INSERT INTO settings (key, value) SELECT 'limit_default_magazine', value FROM settings"
+            " WHERE key = 'limit_default_comic'"
+            " AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'limit_default_magazine')"
+        )
+    )
+    old = ("movie", "tv", "book", "game", "comic", "music", "manga")
+    for table, column, where in (
+        ("roles", "kinds", "1 = 1"),
+        ("roles", "auto_kinds", "1 = 1"),
+        ("users", "auto_approve_kinds", "auto_approve = 1"),
+    ):
+        rows = conn.execute(
+            # Reviewed: the table and column names are Requestarr's own, fixed in this file, never from a request.
+            # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+            text(f"SELECT id, {column} FROM {table} WHERE {where} AND {column} IS NOT NULL")
+        ).all()
+        for row_id, value in rows:
+            chosen = [k for k in value.split(",") if k]
+            # Only where it was every kind there was.
+            if "magazine" in chosen or not set(old) <= set(chosen):
+                continue
+            conn.execute(
+                # Reviewed: the table and column names are Requestarr's own, fixed in this file, never from a request. The values are bound.
+                # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+                text(f"UPDATE {table} SET {column} = :v WHERE id = :id"),
+                {"v": ",".join([*chosen, "magazine"]), "id": row_id},
+            )
+
+
+def step_27_podcasts(conn: Connection) -> None:
+    """Podcasts through Audiobookshelf: a Podcasts limit for roles and
+    profiles, and a server default, the same as their Music limit. Roles
+    that could ask for every kind can ask for podcasts too, and what
+    auto-approved every kind auto-approves podcasts. A role narrowed to a few
+    kinds stays as it was: an admin adds podcasts to it. Roles can hide
+    podcasts marked explicit (off for every role), and a request says
+    whether it's for one."""
+    _add_column(conn, "roles", "limit_podcast", "INTEGER")
+    _add_column(conn, "users", "limit_podcast", "INTEGER")
+    _add_column(conn, "roles", "hide_explicit_podcasts", "BOOLEAN NOT NULL DEFAULT 0")
+    if _has_table(conn, "requests"):
+        _add_column(conn, "requests", "explicit", "BOOLEAN NOT NULL DEFAULT 0")
+    conn.execute(text("UPDATE roles SET limit_podcast = limit_music WHERE limit_podcast IS NULL"))
+    conn.execute(text("UPDATE users SET limit_podcast = limit_music WHERE limit_podcast IS NULL"))
+    conn.execute(
+        text(
+            "INSERT INTO settings (key, value) SELECT 'limit_default_podcast', value FROM settings"
+            " WHERE key = 'limit_default_music'"
+            " AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'limit_default_podcast')"
+        )
+    )
+    old = ("movie", "tv", "book", "game", "comic", "music", "manga", "magazine")
+    for table, column, where in (
+        ("roles", "kinds", "1 = 1"),
+        ("roles", "auto_kinds", "1 = 1"),
+        ("users", "auto_approve_kinds", "auto_approve = 1"),
+    ):
+        rows = conn.execute(
+            # Reviewed: the table and column names are Requestarr's own, fixed in this file, never from a request.
+            # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+            text(f"SELECT id, {column} FROM {table} WHERE {where} AND {column} IS NOT NULL")
+        ).all()
+        for row_id, value in rows:
+            chosen = [k for k in value.split(",") if k]
+            # Only where it was every kind there was.
+            if "podcast" in chosen or not set(old) <= set(chosen):
+                continue
+            conn.execute(
+                # Reviewed: the table and column names are Requestarr's own, fixed in this file, never from a request. The values are bound.
+                # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+                text(f"UPDATE {table} SET {column} = :v WHERE id = :id"),
+                {"v": ",".join([*chosen, "podcast"]), "id": row_id},
+            )
+
+
+def step_28_youtube(conn: Connection) -> None:
+    """YouTube channels, by hand: a YouTube channels limit for roles and
+    profiles, and a server default, the same as their Podcasts limit. Roles
+    that could ask for every kind can ask for YouTube channels too, and what
+    auto-approved every kind auto-approves them (an admin still adds each
+    one in Pinchflat). A role narrowed to a few kinds stays as it was."""
+    _add_column(conn, "roles", "limit_youtube", "INTEGER")
+    _add_column(conn, "users", "limit_youtube", "INTEGER")
+    conn.execute(text("UPDATE roles SET limit_youtube = limit_podcast WHERE limit_youtube IS NULL"))
+    conn.execute(text("UPDATE users SET limit_youtube = limit_podcast WHERE limit_youtube IS NULL"))
+    conn.execute(
+        text(
+            "INSERT INTO settings (key, value) SELECT 'limit_default_youtube', value FROM settings"
+            " WHERE key = 'limit_default_podcast'"
+            " AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'limit_default_youtube')"
+        )
+    )
+    old = ("movie", "tv", "book", "game", "comic", "music", "manga", "magazine", "podcast")
+    for table, column, where in (
+        ("roles", "kinds", "1 = 1"),
+        ("roles", "auto_kinds", "1 = 1"),
+        ("users", "auto_approve_kinds", "auto_approve = 1"),
+    ):
+        rows = conn.execute(
+            # Reviewed: the table and column names are Requestarr's own, fixed in this file, never from a request.
+            # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+            text(f"SELECT id, {column} FROM {table} WHERE {where} AND {column} IS NOT NULL")
+        ).all()
+        for row_id, value in rows:
+            chosen = [k for k in value.split(",") if k]
+            # Only where it was every kind there was.
+            if "youtube" in chosen or not set(old) <= set(chosen):
+                continue
+            conn.execute(
+                # Reviewed: the table and column names are Requestarr's own, fixed in this file, never from a request. The values are bound.
+                # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+                text(f"UPDATE {table} SET {column} = :v WHERE id = :id"),
+                {"v": ",".join([*chosen, "youtube"]), "id": row_id},
+            )
+
+
+def step_29_subtitles(conn: Connection) -> None:
+    """Subtitles through Bazarr: a Subtitles limit for roles and profiles,
+    and a server default, the same as their Movies limit. Roles that can ask
+    for better copies of movies or shows (which covered missing or wrong
+    subtitles) can ask for subtitles too. Auto-approve lists don't gain it:
+    those requests wait for an approver until a role says otherwise. (The
+    kinds lists grew past 64 characters: SQLite doesn't hold a column to its
+    length, so nothing changes in the tables for that.)"""
+    _add_column(conn, "roles", "limit_subtitles", "INTEGER")
+    _add_column(conn, "users", "limit_subtitles", "INTEGER")
+    conn.execute(text("UPDATE roles SET limit_subtitles = limit_movie WHERE limit_subtitles IS NULL"))
+    conn.execute(text("UPDATE users SET limit_subtitles = limit_movie WHERE limit_subtitles IS NULL"))
+    conn.execute(
+        text(
+            "INSERT INTO settings (key, value) SELECT 'limit_default_subtitles', value FROM settings"
+            " WHERE key = 'limit_default_movie'"
+            " AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'limit_default_subtitles')"
+        )
+    )
+    rows = conn.execute(text("SELECT id, kinds FROM roles WHERE can_better = 1 AND kinds IS NOT NULL")).all()
+    for row_id, value in rows:
+        chosen = [k for k in value.split(",") if k]
+        if "subtitles" in chosen or not {"movie", "tv"} & set(chosen):
+            continue
+        conn.execute(
+            text("UPDATE roles SET kinds = :v WHERE id = :id"),
+            {"v": ",".join([*chosen, "subtitles"]), "id": row_id},
+        )
+
+
 STEPS: list[Callable[[Connection], None]] = [
     step_1_baseline,
     step_2_admin_keys,
@@ -495,6 +653,10 @@ STEPS: list[Callable[[Connection], None]] = [
     step_23_manga,
     step_24_sign_ins,
     step_25_alerts_by_sign_in,
+    step_26_magazines,
+    step_27_podcasts,
+    step_28_youtube,
+    step_29_subtitles,
 ]
 SCHEMA_VERSION = len(STEPS)
 

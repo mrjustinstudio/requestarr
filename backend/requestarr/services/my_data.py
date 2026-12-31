@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from .. import __version__
 from ..models import (
+    KIND_SUBTITLES,
     Alert,
     AlertTarget,
     Event,
@@ -38,7 +39,7 @@ from ..models import (
     WebPushSub,
 )
 from . import alerts as alert_kinds
-from . import avatars, roles
+from . import avatars, roles, subtitles
 
 
 def _for_admins(event: str) -> bool:
@@ -115,7 +116,8 @@ def export_for(db: Session, user: User) -> dict:
             "platform": r.platform_name,
             "source": r.source,
             "better_copy": bool(r.redo),
-            "details": _details(r.details),
+            # Subtitles: what was asked, not the server's file paths.
+            "details": subtitles.out(r) if r.kind == KIND_SUBTITLES else _details(r.details),
             "what_you_described": _value(r.unlisted),
             "tmdb_id": r.tmdb_id,
             "tvdb_id": r.tvdb_id,
@@ -286,6 +288,10 @@ def export_for(db: Session, user: User) -> dict:
                 "comic": user.limit_comic,
                 "music": user.limit_music,
                 "manga": user.limit_manga,
+                "magazine": user.limit_magazine,
+                "podcast": user.limit_podcast,
+                "youtube": user.limit_youtube,
+                "subtitles": user.limit_subtitles,
             },
         },
         "requests": requests,

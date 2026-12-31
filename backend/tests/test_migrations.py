@@ -83,14 +83,19 @@ def test_090_data_survives_the_upgrade(tmp_path):
         assert tuple(kid.one()) == (
             "Kid",
             1,
-            "movie,tv,book,game,comic,music,manga",
+            "movie,tv,book,game,comic,music,manga,magazine,podcast,youtube",
             5,
             "kid@example.invalid",
         )
-        # Roles that could ask for every kind can ask for music (step 19)
-        # and manga (step 23).
+        # Roles that could ask for every kind can ask for music (step 19),
+        # manga (step 23), magazines (step 26), podcasts (step 27) and
+        # YouTube channels (step 28); and, as they can ask for better
+        # copies, subtitles (step 29).
         kinds = conn.execute(text("SELECT kinds FROM roles")).scalars().all()
-        assert kinds and all(k.split(",")[-2:] == ["music", "manga"] for k in kinds)
+        assert kinds and all(
+            k.split(",")[-6:] == ["music", "manga", "magazine", "podcast", "youtube", "subtitles"]
+            for k in kinds
+        )
         boss = conn.execute(text("SELECT auto_approve_kinds FROM users WHERE username_key='boss'")).scalar()
         assert boss is None
         show = conn.execute(text("SELECT seasons, status FROM requests WHERE kind='tv'")).one()
@@ -189,6 +194,152 @@ def test_manga_goes_only_where_every_kind_was_with_the_comics_limit():
     assert [tuple(d) for d in default] == [("5",)]
     assert [tuple(r) for r in roles] == [(f"{every},manga", None, 3), ("movie,comic", "movie", None)]
     assert [tuple(u) for u in users] == [(f"{every},manga", None), ("movie", 2), (every, None)]
+
+
+def test_magazines_go_only_where_every_kind_was_with_the_comics_limit():
+    """Step 26: roles and auto-approve lists that had every kind (manga
+    too) gain magazines; narrowed ones and ones without manga don't. The
+    Magazines limit starts as the Comics one, the server's default too.
+    Running it twice changes nothing more."""
+    eng = create_engine("sqlite://")
+    with eng.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE roles (id INTEGER PRIMARY KEY, kinds TEXT, auto_kinds TEXT, limit_comic INTEGER)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, auto_approve INTEGER, auto_approve_kinds TEXT,"
+                " limit_comic INTEGER)"
+            )
+        )
+        conn.execute(text("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)"))
+        conn.execute(text("INSERT INTO settings VALUES ('limit_default_comic', '4')"))
+        every = "movie,tv,book,game,comic,music,manga"
+        no_manga = "movie,tv,book,game,comic,music"
+        conn.execute(
+            text(
+                f"INSERT INTO roles VALUES (1, '{every}', '{every}', 3), (2, 'movie,comic', 'movie', NULL),"
+                f" (3, '{no_manga}', NULL, 1)"
+            )
+        )
+        conn.execute(
+            text(
+                f"INSERT INTO users VALUES (1, 1, '{every}', NULL), (2, 1, 'movie', 2), (3, 0, '{every}', NULL)"
+            )
+        )
+        migrations.step_26_magazines(conn)
+        migrations.step_26_magazines(conn)
+        roles = conn.execute(text("SELECT kinds, auto_kinds, limit_magazine FROM roles ORDER BY id")).all()
+        users = conn.execute(text("SELECT auto_approve_kinds, limit_magazine FROM users ORDER BY id")).all()
+        default = conn.execute(text("SELECT value FROM settings WHERE key = 'limit_default_magazine'")).all()
+    assert [tuple(d) for d in default] == [("4",)]
+    assert [tuple(r) for r in roles] == [
+        (f"{every},magazine", f"{every},magazine", 3),
+        ("movie,comic", "movie", None),
+        (no_manga, None, 1),
+    ]
+    assert [tuple(u) for u in users] == [(f"{every},magazine", None), ("movie", 2), (every, None)]
+
+
+def test_podcasts_go_only_where_every_kind_was_with_the_music_limit():
+    """Step 27: roles and auto-approve lists that had every kind (magazines
+    too) gain podcasts; narrowed ones and ones without magazines don't. The
+    Podcasts limit starts as the Music one, the server's default too.
+    Running it twice changes nothing more."""
+    eng = create_engine("sqlite://")
+    with eng.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE roles (id INTEGER PRIMARY KEY, kinds TEXT, auto_kinds TEXT, limit_music INTEGER)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, auto_approve INTEGER, auto_approve_kinds TEXT,"
+                " limit_music INTEGER)"
+            )
+        )
+        conn.execute(text("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)"))
+        conn.execute(text("INSERT INTO settings VALUES ('limit_default_music', '6')"))
+        every = "movie,tv,book,game,comic,music,manga,magazine"
+        no_magazine = "movie,tv,book,game,comic,music,manga"
+        conn.execute(
+            text(
+                f"INSERT INTO roles VALUES (1, '{every}', '{every}', 3), (2, 'movie,music', 'movie', NULL),"
+                f" (3, '{no_magazine}', NULL, 1)"
+            )
+        )
+        conn.execute(
+            text(
+                f"INSERT INTO users VALUES (1, 1, '{every}', NULL), (2, 1, 'movie', 2), (3, 0, '{every}', NULL)"
+            )
+        )
+        conn.execute(text("CREATE TABLE requests (id INTEGER PRIMARY KEY, kind TEXT)"))
+        conn.execute(text("INSERT INTO requests VALUES (1, 'movie')"))
+        migrations.step_27_podcasts(conn)
+        migrations.step_27_podcasts(conn)
+        # Hiding podcasts marked explicit is off for every role, and no request is for one.
+        assert conn.execute(text("SELECT hide_explicit_podcasts FROM roles")).scalars().all() == [0, 0, 0]
+        assert conn.execute(text("SELECT explicit FROM requests")).scalars().all() == [0]
+        roles = conn.execute(text("SELECT kinds, auto_kinds, limit_podcast FROM roles ORDER BY id")).all()
+        users = conn.execute(text("SELECT auto_approve_kinds, limit_podcast FROM users ORDER BY id")).all()
+        default = conn.execute(text("SELECT value FROM settings WHERE key = 'limit_default_podcast'")).all()
+    assert [tuple(d) for d in default] == [("6",)]
+    assert [tuple(r) for r in roles] == [
+        (f"{every},podcast", f"{every},podcast", 3),
+        ("movie,music", "movie", None),
+        (no_magazine, None, 1),
+    ]
+    assert [tuple(u) for u in users] == [(f"{every},podcast", None), ("movie", 2), (every, None)]
+
+
+def test_youtube_goes_only_where_every_kind_was_with_the_podcasts_limit():
+    """Step 28: roles and auto-approve lists that had every kind (podcasts
+    too) gain YouTube channels; narrowed ones and ones without podcasts
+    don't. The limit starts as the Podcasts one, the server's default too.
+    Running it twice changes nothing more."""
+    eng = create_engine("sqlite://")
+    with eng.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE roles (id INTEGER PRIMARY KEY, kinds TEXT, auto_kinds TEXT, limit_podcast INTEGER)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, auto_approve INTEGER, auto_approve_kinds TEXT,"
+                " limit_podcast INTEGER)"
+            )
+        )
+        conn.execute(text("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)"))
+        conn.execute(text("INSERT INTO settings VALUES ('limit_default_podcast', '4')"))
+        every = "movie,tv,book,game,comic,music,manga,magazine,podcast"
+        no_podcast = "movie,tv,book,game,comic,music,manga,magazine"
+        conn.execute(
+            text(
+                f"INSERT INTO roles VALUES (1, '{every}', '{every}', 3), (2, 'movie,podcast', 'movie', NULL),"
+                f" (3, '{no_podcast}', NULL, 1)"
+            )
+        )
+        conn.execute(
+            text(
+                f"INSERT INTO users VALUES (1, 1, '{every}', NULL), (2, 1, 'movie', 2), (3, 0, '{every}', NULL)"
+            )
+        )
+        migrations.step_28_youtube(conn)
+        migrations.step_28_youtube(conn)
+        roles = conn.execute(text("SELECT kinds, auto_kinds, limit_youtube FROM roles ORDER BY id")).all()
+        users = conn.execute(text("SELECT auto_approve_kinds, limit_youtube FROM users ORDER BY id")).all()
+        default = conn.execute(text("SELECT value FROM settings WHERE key = 'limit_default_youtube'")).all()
+    assert [tuple(d) for d in default] == [("4",)]
+    assert [tuple(r) for r in roles] == [
+        (f"{every},youtube", f"{every},youtube", 3),
+        ("movie,podcast", "movie", None),
+        (no_podcast, None, 1),
+    ]
+    assert [tuple(u) for u in users] == [(f"{every},youtube", None), ("movie", 2), (every, None)]
 
 
 def test_step_25_keeps_every_sign_in_and_never_gives_an_id_twice(tmp_path):

@@ -19,6 +19,18 @@ function sources(folder) {
   });
 }
 
+// Nothing translated yet: missing, empty, or a plural with no form filled in.
+function blank(value) {
+  if (value && typeof value === 'object') return !Object.values(value).some((v) => v);
+  return !value;
+}
+
+// Translated: a text, or a plural with every form filled in.
+function filled(value) {
+  if (value && typeof value === 'object') return Object.values(value).length > 0 && Object.values(value).every((v) => typeof v === 'string' && v);
+  return Boolean(value);
+}
+
 const used = [...new Set(sources(src).flatMap(keysIn))].sort();
 const write = process.argv.indexOf('--write');
 const only = write >= 0 ? process.argv[write + 1] : null;
@@ -28,12 +40,16 @@ console.log(`${used.length} words in the code.`);
 for (const lang of files.sort()) {
   const path = join(locales, `${lang}.json`);
   const words = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
-  const missing = used.filter((k) => !words[k]);
+  // A plural counts once every form is filled in.
+  const missing = used.filter((k) => !filled(words[k]));
   const stale = Object.keys(words).filter((k) => !used.includes(k));
   console.log(`${lang}: ${missing.length} missing, ${stale.length} no longer used`);
   if (lang === only) {
     const out = {};
-    for (const k of used) out[k] = words[k] ?? (k.includes('|') ? { one: '', other: '' } : '');
+    // Empty, plurals too: the translator (D:/Code/translator) fills empty
+    // values, and an empty one reads in English.
+    // A plural with no form filled in becomes '' too.
+    for (const k of used) out[k] = blank(words[k]) ? '' : words[k];
     writeFileSync(path, `${JSON.stringify(out, null, 2)}\n`);
     console.log(`Wrote ${path}`);
   }

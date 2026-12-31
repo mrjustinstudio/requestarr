@@ -293,7 +293,9 @@ describe('App', () => {
     expect(await screen.findByText('Saved.')).toBeInTheDocument();
     const put = fetchMock.mock.calls.find(([u, i]) => u === '/api/settings/limits' && i.method === 'PUT');
     expect(JSON.parse(put[1].body)).toEqual({
-      days: 7, defaults: { movie: null, tv: null, book: null, game: 2, comic: null, music: null, manga: null }, better_per_day: 3,
+      days: 7,
+      defaults: { movie: null, tv: null, book: null, game: 2, comic: null, music: null, manga: null, magazine: null, podcast: null, youtube: null, subtitles: null },
+      better_per_day: 3,
     });
   });
 

@@ -3,7 +3,7 @@ kinds that can be searched for and asked for, and person pages list only
 those."""
 
 from requestarr.db import SessionLocal
-from requestarr.services import config, requesting
+from requestarr.services import config, requesting, youtube
 
 from . import test_people
 from .conftest import client_for
@@ -35,9 +35,20 @@ def test_the_status_lists_what_can_be_asked_for(app, admin_client, fakes):
 def test_bindarr_brings_books_and_comics_and_arcadarr_games():
     with SessionLocal() as db:
         config.save_config(db, "bindarr", {"url": "http://bindarr:8000", "api_key": "b" * 32})
-        assert requesting.ready_kinds(db) == ["book", "comic", "manga"]
+        assert requesting.ready_kinds(db) == ["book", "comic", "manga", "magazine"]
         config.save_config(db, "arcadarr", {"url": "http://arcadarr:8686", "api_key": "a" * 32})
-        assert requesting.ready_kinds(db) == ["book", "game", "comic", "manga"]
+        assert requesting.ready_kinds(db) == ["book", "game", "comic", "manga", "magazine"]
+        # Audiobookshelf brings podcasts once its podcast library and folder are picked.
+        config.save_config(db, "audiobookshelf", {"url": "http://shelf:13378", "api_key": "s" * 32})
+        assert "podcast" not in requesting.ready_kinds(db)
+        config.save_config(db, "audiobookshelf", {"library_id": "lib-1", "folder_id": "fold-1"})
+        assert requesting.ready_kinds(db)[-1] == "podcast"
+        # YouTube channels are added by hand: offered only once turned on.
+        assert "youtube" not in requesting.ready_kinds(db)
+        youtube.save_settings(db, False, "http://pinchflat.test:8945")
+        assert "youtube" not in requesting.ready_kinds(db)
+        youtube.save_settings(db, True, "")
+        assert requesting.ready_kinds(db)[-1] == "youtube"
         # Radarr with no folder or quality profile picked can't take requests.
         config.save_config(db, "radarr", {"url": "http://radarr:7878", "api_key": "r" * 32})
         assert "movie" not in requesting.ready_kinds(db)

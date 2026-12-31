@@ -34,13 +34,14 @@ ADMIN_DOCS: dict[tuple[str, str], tuple[str, str, str]] = {
     ("get", "/api/requests"): (
         "listRequests", "List requests",
         "Everyone's requests, newest first. `status` narrows it to one status (pending, approved, downloading, "
-        "available, declined, failed, removed); `limit` is 100 unless given (500 at most).",
+        "available, declined, failed, removed), `kind` to one kind (movie, tv, book, game, comic, music, "
+        "manga, magazine, podcast, youtube, subtitles); `limit` is 100 unless given (500 at most).",
     ),
     ("get", "/api/requests/{request_id}"): ("getRequest", "One request", "A request and where it stands."),
     ("post", "/api/requests/{request_id}/approve"): (
         "approveRequest", "Approve a request",
         "Approves a waiting request and sends it to Radarr, Sonarr, Bindarr or Arcadarr. The person hears "
-        "about it as usual.",
+        "about it as usual. A YouTube channel is sent nowhere: someone adds it by hand.",
     ),
     ("post", "/api/requests/{request_id}/decline"): (
         "declineRequest", "Decline a request",

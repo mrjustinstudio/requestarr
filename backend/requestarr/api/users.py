@@ -27,7 +27,9 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/users", tags=["users"])
 
 Role = Literal["admin", "manager", "user"]
-Kind = Literal["movie", "tv", "book", "game", "comic", "music", "manga"]
+Kind = Literal[
+    "movie", "tv", "book", "game", "comic", "music", "manga", "magazine", "podcast", "youtube", "subtitles"
+]
 # Per kind: a number (0 = can't request it) or null to follow the server default.
 Limits = dict[Kind, Annotated[int, Field(ge=0, le=MAX_LIMIT)] | None]
 

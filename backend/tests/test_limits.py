@@ -119,11 +119,15 @@ def test_window_defaults_to_a_week_and_unknown_kinds_are_refused(db):
             "comic": None,
             "music": None,
             "manga": None,
+            "magazine": None,
+            "podcast": None,
+            "youtube": None,
+            "subtitles": None,
         },
         "better_per_day": 3,
     }
     with pytest.raises(ValueError):
-        limits.check(db, _user(db), "podcast", now=NOW)
+        limits.check(db, _user(db), "radio", now=NOW)
 
 
 # --- the API -----------------------------------------------------------------
@@ -142,6 +146,10 @@ def test_admin_sets_server_defaults(admin_client):
             "comic": None,
             "music": None,
             "manga": None,
+            "magazine": None,
+            "podcast": None,
+            "youtube": None,
+            "subtitles": None,
         },
         "better_per_day": 3,
     }
@@ -155,6 +163,10 @@ def test_admin_sets_server_defaults(admin_client):
         "comic": None,
         "music": None,
         "manga": None,
+        "magazine": None,
+        "podcast": None,
+        "youtube": None,
+        "subtitles": None,
     }
     assert admin_client.get("/api/settings/limits").json()["days"] == 7
 
@@ -165,7 +177,7 @@ def test_admin_sets_server_defaults(admin_client):
         {"days": 0},
         {"days": 400},
         {"days": 7, "defaults": {"movie": -1}},
-        {"days": 7, "defaults": {"podcast": 1}},
+        {"days": 7, "defaults": {"radio": 1}},
     ],
 )
 def test_server_defaults_are_checked(admin_client, body):
@@ -189,6 +201,10 @@ def test_profile_limits_are_set_changed_and_cleared(admin_client):
         "comic": None,
         "music": None,
         "manga": None,
+        "magazine": None,
+        "podcast": None,
+        "youtube": None,
+        "subtitles": None,
     }
     r = admin_client.patch(f"/api/users/{u['id']}", json={"limits": {"movie": None, "book": 2}})
     assert r.status_code == 200, r.text
@@ -200,6 +216,10 @@ def test_profile_limits_are_set_changed_and_cleared(admin_client):
         "comic": None,
         "music": None,
         "manga": None,
+        "magazine": None,
+        "podcast": None,
+        "youtube": None,
+        "subtitles": None,
     }
     assert admin_client.patch(f"/api/users/{u['id']}", json={"limits": {"tv": -2}}).status_code == 422
 

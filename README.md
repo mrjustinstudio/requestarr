@@ -1,9 +1,13 @@
 # Requestarr
 
-Request movies, TV, music, books, comics, manga and games for your media server, follow your
-requests, and hear when they're ready. Requestarr sends movies to Radarr, TV to Sonarr, music to
-Lidarr, books, comics and manga to [Bindarr](https://bindarr.app) and games to
-[Arcadarr](https://arcadarr.app).
+Request movies, TV, music, books, comics, manga, magazines, podcasts, YouTube channels and games
+for your media server, follow your requests, and hear when they're ready. Requestarr sends movies
+to Radarr, TV to Sonarr, music to Lidarr, books, comics, manga and magazines to
+[Bindarr](https://bindarr.app), podcasts to [Audiobookshelf](https://www.audiobookshelf.org) and
+games to [Arcadarr](https://arcadarr.app). YouTube channels, when turned on, are added by hand,
+in [Pinchflat](https://github.com/kieraneglin/pinchflat) or another tool. With
+[Bazarr](https://www.bazarr.media) connected, people can see which subtitle languages a movie or
+episode has, and ask for missing, wrong or out-of-sync ones.
 
 ![Requestarr's Approvals page, with made-up requests](docs/screenshot.png)
 
@@ -125,6 +129,71 @@ when asking, and a series AniList marks adult later isn't sent. Only a Bindarr n
 those are; an older Bindarr shows no manga at all, and admins see "Update Bindarr to ask for
 manga". A series already in Bindarr shows as on the server or requested, and isn't asked for
 again: what Bindarr does with it is the admin's choice there.
+
+**Magazines** are asked for by name, through Bindarr. Search shows the magazines Bindarr already
+has, then (with Magazines picked) a card to ask for the name as typed; it asks no other service. Capitals, accents and
+apostrophes don't count ("Élan" and "elan" are one request). Approving it adds the magazine to
+Bindarr wanting new issues, and has Bindarr look for them in its indexers by that name; the
+request is ready once the first issue is in. A name Bindarr has already isn't asked for again. A
+Bindarr from before magazines shows none ("Update Bindarr to ask for magazines" for admins).
+
+**Podcasts** go to Audiobookshelf. Connect it under Connections with an API key made by an admin
+account (Settings, API Keys in Audiobookshelf), press Test, and pick its podcast library, the
+folder in it, and how many episodes to keep of each podcast (10 unless changed; 0 keeps them
+all). Search asks Audiobookshelf, which asks Apple's podcast directory (`itunes.apple.com`) by the
+words searched and the person's country; Requestarr itself only fetches the cover pictures from
+Apple, through its picture proxy. Cards show who makes a podcast, how many episodes it has, and
+Explicit when the podcast's own label says so. Approving a request searches again
+and adds the podcast with the feed address from that answer (never one a browser sent), has
+Audiobookshelf download new episodes on their own, and downloads the newest three at once (asked
+once more if none is in half an hour later); the request is ready once an episode is in, with a
+Listen link to Bookend when Bookend is connected. A folder name another podcast has gets Apple's
+number after it.
+A podcast Audiobookshelf has already isn't asked for again. Audiobookshelf sends no webhooks, so
+its requests are followed on the regular check. A role can **hide explicit podcasts** (Settings,
+Roles; off unless turned on): it uses the podcast's own label, and many ordinary shows are marked
+explicit for swearing. Its people don't find those in search and can't ask for or join them, nor
+can someone ask for them for that person; others' requests for them aren't shown to it, and
+requests made before it was turned on stay. Admins are never limited by it.
+
+**YouTube channels** are added by hand: Requestarr never talks to YouTube or Pinchflat. They're
+off unless an admin ticks **Take requests for YouTube channels** (Settings, Connections, YouTube
+channels); while off, YouTube shows nowhere and asking answers like a kind that isn't set up.
+People then ask for a channel on Search by pasting its address (`youtube.com/@name`,
+`/channel/UC…`, `/c/…` or `/user/…`; handles in any alphabet), typing its name, or both. The address is only checked to
+look like a channel's, never opened. Once approved (auto-approve only skips the approval), the
+channel waits under Approvals, YouTube channels to add, with its address; someone adds it by hand,
+in Pinchflat or another tool, and presses Mark done, and whoever asked hears it's in. One that
+can't be found is declined there with a reason. Pinchflat's address on the same card is optional:
+it only adds an Open Pinchflat link. Admins hear about each approved channel to add. The same
+channel asked for again, however its address is written, adds the person to the first request.
+A channel counts as one against a limit. Turning it off keeps the requests already made. Problem
+reports and Get a better copy aren't offered for channels.
+
+**Subtitles** come from [Bazarr](https://www.bazarr.media), connected on Settings, Connections
+with its address and API key (Bazarr's Settings, General, Security). Bazarr has to be connected to
+Radarr and Sonarr itself; nothing about subtitles shows anywhere until it's set up, and while
+Bazarr is down or slow pages load as usual without it. A movie's page, each episode of an open
+season, and My requests (movies and shows on the server) then show the subtitle languages there,
+the ones inside the video, and the ones Bazarr's language profile wants but doesn't have (or No
+subtitles yet, with asking still offered). People
+whose role can ask for subtitles (Settings, Roles; both starting roles, and roles that can ask for
+a better copy of movies or TV, can on the update) ask for a language as **missing**, or for one
+that's there as **wrong** or **out of sync**. It goes through approvals, roles, auto-approve and
+limits like any request; the same language and problem asked again joins the first request.
+Approving it has Bazarr search (missing), sync the file with the video (out of sync), or look for
+one of the same kind (hearing impaired or not, forced or not) from another subtitle site and
+download it in its place (wrong). A file Radarr or Sonarr renamed since is found again.
+Whoever asked hears when it's in, or that none was found (after Bazarr's search is done, or six
+hours at most); a failed one can be approved again to try again. Older Bazarrs that do the work
+before answering work too. Requestarr never deletes a subtitle file, and a file Bazarr didn't make
+itself (one someone put next to the video, or uploaded through Bazarr) always waits for an
+approver, with a note saying so, even for those who approve their own: for out of sync that's the
+file synced, for wrong any file in that language, since the new one may be saved under any of
+their names. What Bazarr's API can't do: it handles one Radarr and one Sonarr, so subtitles show for the
+titles of those; "wrong" only finds languages in the title's language profile; and a new download
+in the same language may replace the old file of the same name (that's the replacement). Problem
+reports and Get a better copy aren't offered for subtitle requests.
 
 What Plex, Jellyfin or Emby has (Settings, Sign-in) counts as on the server too, even when Radarr,
 Sonarr or Lidarr don't manage it: it isn't offered for request, and a request is ready once the
@@ -437,7 +506,8 @@ admin who is signed in; an admin key can make and download backups but not resto
    event (backups made before that still hold the list as it was). An event never holds a key,
    password or token, only names. Requests and problem reports keep their own history and
    aren't listed here.
-6. **Logs:** the log, with a level filter and search.
+6. **Logs:** the log, with a level filter, search, **Show older** and **Clear** (it empties the
+   whole on-screen list; the log files are kept), and the log files to download.
 
 The System link counts what needs a look: each health check that failed, plus one when a newer
 version is out. The old addresses (Settings, Status; Settings, Backups; Logs) open the new pages.

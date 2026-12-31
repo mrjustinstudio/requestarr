@@ -27,8 +27,15 @@ export const BADGE = {
   freed: { label: N('Freed up'), bg: '#3f3f46', fg: '#e4e4e7', icon: 'box' },
 };
 
-// Where books, comics, manga and games live once they're in.
-const PLACE = { book: ['Bookend', 'book'], comic: ['Bookend', 'book'], manga: ['Bookend', 'book'], game: ['Arcadarr', 'pad'] };
+// Where books, comics, manga, magazines, podcasts and games live once they're in.
+const PLACE = {
+  book: ['Bookend', 'book'],
+  comic: ['Bookend', 'book'],
+  manga: ['Bookend', 'book'],
+  magazine: ['Bookend', 'book'],
+  podcast: ['Bookend', 'play'],
+  game: ['Arcadarr', 'pad'],
+};
 
 // The badge's look for a kind: words, colours and icon. ``on`` is the media
 // server that has it ("Plex"), when the server says so.

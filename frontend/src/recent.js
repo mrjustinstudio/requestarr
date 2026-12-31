@@ -6,7 +6,7 @@ import { dateText } from './dates.js';
 // Your recent searches: kept on the server for your profile only, so the
 // website, phone and Apple TV show the same ones.
 
-export const KIND_TAB = labels({ all: N('All'), movie: N('Movies'), tv: N('TV'), book: N('Books'), game: N('Games'), comic: N('Comics'), music: N('Music'), manga: N('Manga'), person: N('People') });
+export const KIND_TAB = labels({ all: N('All'), movie: N('Movies'), tv: N('TV'), book: N('Books'), game: N('Games'), comic: N('Comics'), music: N('Music'), manga: N('Manga'), magazine: N('Magazines'), podcast: N('Podcasts'), person: N('People') });
 
 // "10 minutes ago", "earlier today", "yesterday", "3 days ago", "Nov 28".
 export function whenWords(iso, now = new Date()) {

@@ -142,6 +142,8 @@ def _keys(req: MediaRequest) -> list[tuple]:
         return [("music", req.foreign_id)]
     if req.kind == "manga":
         return [("manga", req.foreign_id)]
+    if req.kind in ("magazine", "podcast", "youtube", "subtitles"):
+        return [(req.kind, req.foreign_id)]
     return []
 
 
@@ -225,8 +227,8 @@ def mark(db: Session, user: User, kind: str, items: list[dict]) -> list[dict]:
             # A run, an arc or an issue (``target`` is ComicVine's id).
             flags(item, ("comic", item.get("target")))
             badge(item, ("comic", item.get("target")))
-        elif kind == "manga":
-            key = ("manga", item.get("foreign_id"))
+        elif kind in ("manga", "magazine", "podcast"):
+            key = (kind, item.get("foreign_id"))
             flags(item, key)
             badge(item, key)
         elif kind == "music" and item.get("scope") == "album":

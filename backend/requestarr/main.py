@@ -40,6 +40,7 @@ from .api import searches as searches_api
 from .api import seerr as seerr_api
 from .api import service as service_api
 from .api import settings as settings_api
+from .api import subtitles as subtitles_api
 from .api import system as system_api
 from .api import users as users_api
 from .api.common import username_key
@@ -63,6 +64,7 @@ from .services import (  # noqa: F401  (alerts and unlisted listen for events)
     problem_files,
     progress,
     search_cache,
+    subtitles,
     titles,
     tracking,
     unlisted,
@@ -85,6 +87,7 @@ FIRST_BACKUP_SECONDS = 5 * 60
 FIRST_UPDATE_SECONDS = 2 * 60
 FIRST_PEOPLE_SECONDS = 10 * 60
 HOUR = 3600
+SUBTITLES_SECONDS = 5 * 60
 
 
 def _refresh_discover() -> None:
@@ -112,6 +115,9 @@ def register_jobs() -> None:
     - Watch history: Plex's plays read every 15 minutes, for what each
       profile watched (services/watching.py; off in Settings, Watch history).
     - Report inbox: report changes dropped in data/reports/updates/.
+    - Subtitle requests: every 5 minutes, Bazarr's history says which
+      approved ones are in or found nothing (services/subtitles.py). With
+      none waiting it asks nobody.
     - Daily backup: looked at every hour; makes one when the last daily one
       is a day old (and it's on in System, Backup).
     - New version: GitHub asked once a day (unless it's off in System,
@@ -189,6 +195,13 @@ def register_jobs() -> None:
         sessions.clear_old_now,
         lambda: 24 * HOUR if settings.timers_on else 0,
         FIRST_BACKUP_SECONDS + 120,
+    )
+    jobs.register(
+        "subtitles",
+        keep("Follow subtitle requests"),
+        subtitles.check_now,
+        lambda: SUBTITLES_SECONDS if settings.timers_on else 0,
+        FIRST_CHECK_SECONDS + 30,
     )
     jobs.register("update", keep("Look for a new version"), updates.check_now,
                   lambda: 24 * HOUR if settings.timers_on else 0, FIRST_UPDATE_SECONDS)  # fmt: skip
@@ -329,6 +342,7 @@ def create_app() -> FastAPI:
         outgoing_api,
         media_api,
         settings_api,
+        subtitles_api,
         routing_api,
         service_api,
         system_api,

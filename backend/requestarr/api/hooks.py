@@ -30,7 +30,7 @@ def hook(
     token: str | None = Query(default=None, max_length=200),
     db: Session = Depends(get_session),
 ) -> dict:
-    if service not in config.SERVICES or not tracking.token_ok(db, token):
+    if service not in config.HOOKED or not tracking.token_ok(db, token):
         raise HTTPException(status_code=404, detail="Not found")
     background.add_task(tracking.check_now, service)
     # Radarr and Sonarr: Discover reads their library again, so it stops

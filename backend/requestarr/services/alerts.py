@@ -40,10 +40,14 @@ from ..models import (
     KIND_BOOK,
     KIND_COMIC,
     KIND_GAME,
+    KIND_MAGAZINE,
     KIND_MANGA,
     KIND_MOVIE,
     KIND_MUSIC,
+    KIND_PODCAST,
+    KIND_SUBTITLES,
     KIND_TV,
+    KIND_YOUTUBE,
     PROBLEM_WONTFIX,
     ROLE_ADMIN,
     STATUS_APPROVED,
@@ -105,6 +109,7 @@ CHOICE_OF = {
     "problem_cant_fix": "problem_fixed",
     "request_removed": "request_failed",
     "better_not_found": "better_ready",
+    "subtitles_not_found": "request_ready",
 }
 
 # Tests deliver inline and swap in a fake mail server.
@@ -377,6 +382,15 @@ FORMAT_WORDS = {"ebook": say("ebook"), "audiobook": say("audiobook")}
 
 def what(req) -> Words:
     title = req.title
+    if req.kind == KIND_SUBTITLES:
+        from . import subtitles
+
+        d = subtitles.details(req)
+        language = d.get("language_name") or d.get("language") or ""
+        if d.get("media") == "episode":
+            return say("{language} subtitles for {title}, season {season} episode {episode}", language=language,
+                       title=title, season=d.get("season"), episode=d.get("episode"))  # fmt: skip
+        return say("{language} subtitles for {title}", language=language, title=title)
     if req.kind == KIND_TV:
         if req.episode_map:
             return say(
@@ -415,11 +429,11 @@ def _ready_words(req) -> str:
         return "play"
     if req.kind == KIND_BOOK:
         return "listen" if req.format_list == ["audiobook"] else "read"
-    if req.kind in (KIND_COMIC, KIND_MANGA):
+    if req.kind in (KIND_COMIC, KIND_MANGA, KIND_MAGAZINE):
         return "read"
-    if req.kind == KIND_MUSIC:
+    if req.kind in (KIND_MUSIC, KIND_PODCAST):
         return "listen"
-    return "watch" if req.kind in (KIND_MOVIE, KIND_TV) else "ready"
+    return "watch" if req.kind in (KIND_MOVIE, KIND_TV, KIND_YOUTUBE) else "ready"
 
 
 READY = {
@@ -678,6 +692,19 @@ def _request_note(event: str, ctx: dict, db: Session) -> tuple[Note, list[User |
                     author=req.author, who=_name(asker),
                 )  # fmt: skip
             return Note("request_new", title, body, "/approvals", req.poster), _managers(db, but=req.user_id)
+        if req.kind == KIND_YOUTUBE and req.status == STATUS_APPROVED:
+            # Approved at once, but nothing is sent: someone adds it by hand.
+            body = say(
+                "{who} asked for it, and it's approved. Add the channel by hand (in Pinchflat, say), then press Mark done on Approvals.",
+                who=_name(asker),
+            )
+            return Note(
+                "request_new",
+                say("Add the YouTube channel {name}", name=name),
+                body,
+                "/approvals",
+                req.poster,
+            ), _managers(db, but=req.decided_by_id)
         # A request that failed straight away (auto-approved) was already
         # told about by request_decided.
         return None
@@ -693,6 +720,17 @@ def _request_note(event: str, ctx: dict, db: Session) -> tuple[Note, list[User |
             return None
         if req.status == STATUS_APPROVED:
             body = say("It's being looked for now.")
+            if req.kind == KIND_SUBTITLES:
+                from . import subtitles
+
+                if subtitles.details(req).get("problem") == "sync":
+                    body = say("Bazarr is syncing them with the video now. You'll hear when they're done.")
+                else:
+                    body = say(
+                        "Bazarr is looking for them now. You'll hear when they're in, or if none are found."
+                    )
+            if req.kind == KIND_YOUTUBE:
+                body = say("Someone adds the channel by hand next. You'll hear when it's in.")
             if req.unlisted:
                 if req.author:
                     body = say("An admin found the book you described: {title} by {author}. It's being looked for now.",
@@ -723,6 +761,21 @@ def _request_note(event: str, ctx: dict, db: Session) -> tuple[Note, list[User |
                 "request_downloading", say("Found: {name}", name=name), say("It's on its way."), "/requests",
                 req.poster,
             ), askers  # fmt: skip
+        if req.kind == KIND_SUBTITLES and req.status == STATUS_FAILED:
+            # Bazarr looked and found nothing (or couldn't sync them).
+            return Note(
+                "subtitles_not_found", say("No subtitles yet: {name}", name=name), req.error, "/requests",
+                req.poster,
+            ), askers  # fmt: skip
+        if req.kind == KIND_SUBTITLES and req.status == STATUS_AVAILABLE:
+            from . import subtitles
+
+            body = say("They're in. Pick them in your player's subtitles menu.")
+            if subtitles.details(req).get("problem") == "sync":
+                body = say("They're synced with the video now. Pick them in your player's subtitles menu.")
+            return Note(
+                "request_ready", say("Ready: {name}", name=name), body, "/requests", req.poster
+            ), askers
         if req.status == STATUS_AVAILABLE:
             body = READY[_ready_words(req)]
             return Note(

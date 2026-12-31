@@ -10,21 +10,9 @@ import { N, labels, t, tp } from '../i18n.js';
 import { dateText, dateTimeText, whenTime } from '../dates.js';
 import { useConfirm } from '../confirm.js';
 import { LoadingLines } from '../components/PageStates.jsx';
+import { fileSize as size } from '../sizes.js';
 
 // System > Status, Tasks, Backup and Updates (admins). Logs is its own file.
-
-function size(bytes) {
-  if (bytes == null) return '—';
-  if (bytes < 1024) return t('{bytes} bytes', { bytes });
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let n = bytes / 1024;
-  let i = 0;
-  while (n >= 1024 && i < units.length - 1) {
-    n /= 1024;
-    i += 1;
-  }
-  return `${n < 10 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
-}
 
 function when(iso) {
   if (!iso) return '—';

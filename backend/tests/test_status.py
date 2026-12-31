@@ -50,6 +50,7 @@ def test_status_for_admins(app, admin_client):
         "backup",
         "events",
         "sign_ins",
+        "subtitles",
         "update",
     ]
     by_key = {j["key"]: j for j in info["jobs"]}

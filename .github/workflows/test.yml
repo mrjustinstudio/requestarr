@@ -162,12 +162,18 @@ jobs:
             sleep 1
           done
           curl -fsS http://127.0.0.1:7979/api/system/health
-          curl -fsS http://127.0.0.1:7979/ | grep -q '<div id="root">'
+          # Into a file, then grep it: under pipefail, a pipe into grep -q can
+          # break the pipe when grep stops at the first match.
+          curl -fsS -o "$RUNNER_TEMP/index.html" http://127.0.0.1:7979/
+          grep -qF '<div id="root">' "$RUNNER_TEMP/index.html"
           docker logs rq
       - name: Runs as an ordinary user and took over the old data folder
         run: |
           docker top rq -o pid,uid,args
-          if docker top rq -o pid,uid | tail -n +2 | awk '{print $2}' | grep -qx 0; then
+          # The user ids go into a file first: a pipe into grep -q could make a
+          # real match (something running as root) read as none.
+          docker top rq -o pid,uid | tail -n +2 | awk '{print $2}' > "$RUNNER_TEMP/uids.txt"
+          if grep -qx 0 "$RUNNER_TEMP/uids.txt"; then
             echo "Something in the container runs as root."; exit 1
           fi
           test "$(stat -c %u:%g ci-data/old-file)" = "1000:1000"

@@ -99,7 +99,7 @@ _EXPO = re.compile(r"Expo(?:nent)?PushToken\[[^\]]*\]")
 # The apps' own names, and the names Requestarr gives servers by itself
 # ("Radarr", "Sonarr 4K", "Radarr 2"): saved as names, but not private.
 _PLAIN_NAME = re.compile(
-    r"(?i)^(?:requestarr|radarr|sonarr|lidarr|bindarr|arcadarr|plex|jellyfin|emby|ombi|overseerr|"
+    r"(?i)^(?:requestarr|radarr|sonarr|lidarr|bindarr|arcadarr|audiobookshelf|plex|jellyfin|emby|ombi|overseerr|"
     r"jellyseerr|seerr|tmdb|musicbrainz|listenbrainz|github)(?: 4k)?(?: \d+)?$"
 )
 # Settings whose values are addresses, keys or names (or hold them, as JSON).

@@ -7,15 +7,33 @@ import { useConfirm } from '../confirm.js';
 import { useToast } from '../toasts.js';
 import EditDialog, { FieldGroup } from '../components/EditDialog.jsx';
 
-export const SERVICES = ['radarr', 'sonarr', 'lidarr', 'bindarr', 'arcadarr'];
-const NAME = { radarr: 'Radarr', sonarr: 'Sonarr', lidarr: 'Lidarr', bindarr: 'Bindarr', arcadarr: 'Arcadarr' };
-const WHAT = labels({ radarr: N('movies'), sonarr: N('TV shows'), lidarr: N('albums'), bindarr: N('books'), arcadarr: N('games') });
+export const SERVICES = ['radarr', 'sonarr', 'lidarr', 'bindarr', 'arcadarr', 'audiobookshelf', 'bazarr'];
+const NAME = {
+  radarr: 'Radarr',
+  sonarr: 'Sonarr',
+  lidarr: 'Lidarr',
+  bindarr: 'Bindarr',
+  arcadarr: 'Arcadarr',
+  audiobookshelf: 'Audiobookshelf',
+  bazarr: 'Bazarr',
+};
+const WHAT = labels({
+  radarr: N('movies'),
+  sonarr: N('TV shows'),
+  lidarr: N('albums'),
+  bindarr: N('books'),
+  arcadarr: N('games'),
+  audiobookshelf: N('podcasts'),
+  bazarr: N('subtitles'),
+});
 const EXAMPLE = {
   radarr: 'http://192.168.1.10:7878',
   sonarr: 'http://192.168.1.10:8989',
   lidarr: 'http://192.168.1.10:8686',
   bindarr: 'http://192.168.1.10:8000',
   arcadarr: 'http://192.168.1.10:6502',
+  audiobookshelf: 'http://192.168.1.10:13378',
+  bazarr: 'http://192.168.1.10:6767',
 };
 const WHERE_KEY = labels({
   radarr: N('Its API key is under Settings, General in Radarr.'),
@@ -23,10 +41,14 @@ const WHERE_KEY = labels({
   lidarr: N('Its API key is under Settings, General in Lidarr.'),
   bindarr: N('Bindarr picks the folder and quality for ebooks and audiobooks. Its API key is on its Settings page.'),
   arcadarr: N('Arcadarr picks the folder from the platform and never moves files it has. Make it an API key on its Settings page.'),
+  audiobookshelf: N('Make its API key in Audiobookshelf under Settings, API Keys, with an admin account. New episodes download on their own.'),
+  bazarr: N('Its API key is under Settings, General, Security in Bazarr. Connect Radarr and Sonarr in Bazarr first: subtitles are for what they have.'),
 });
 const STARTS = labels({ announced: N('Once announced'), inCinemas: N('Once in cinemas'), released: N('Once released') });
-// Bindarr and Arcadarr only need an address and key.
-const SIMPLE = new Set(['bindarr', 'arcadarr']);
+// Bindarr, Arcadarr and Bazarr only need an address and key.
+const SIMPLE = new Set(['bindarr', 'arcadarr', 'bazarr']);
+// How many episodes Audiobookshelf keeps of each podcast, unless changed.
+const KEEP_EPISODES = 10;
 // Their own folder, profile and tags for anime.
 const ANIME = new Set(['radarr', 'sonarr']);
 
@@ -189,6 +211,10 @@ export default function ServiceCard({ service, saved, onSaved, server = null, on
   const [animeTags, setAnimeTags] = useState((saved?.anime_tags || []).join(', '));
   const [tags, setTags] = useState((saved?.tags || []).join(', '));
   const [tagAsker, setTagAsker] = useState(!!saved?.tag_requester);
+  // Audiobookshelf: its podcast library, the folder in it, and how many episodes to keep.
+  const [library, setLibrary] = useState(saved?.library_id || '');
+  const [folder, setFolder] = useState(saved?.folder_id || '');
+  const [keep, setKeep] = useState(String(saved?.keep_episodes ?? KEEP_EPISODES));
   // The edit window: open at once for a server being added.
   const [open, setOpen] = useState(!!server?.isNew);
   // Profile names for connections saved before Requestarr kept them.
@@ -197,6 +223,9 @@ export default function ServiceCard({ service, saved, onSaved, server = null, on
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
   const simple = SIMPLE.has(service);
+  const shelf = service === 'audiobookshelf';
+  // Radarr, Sonarr and Lidarr: a folder and a quality profile.
+  const arr = !simple && !shelf;
   // A saved server of several, or a new one: it has a name and can be 4K.
   const named = Boolean(server && (server.several || server.isNew));
   const title = server?.isNew
@@ -223,12 +252,15 @@ export default function ServiceCard({ service, saved, onSaved, server = null, on
     setAnimeTags((saved?.anime_tags || []).join(', '));
     setTags((saved?.tags || []).join(', '));
     setTagAsker(!!saved?.tag_requester);
+    setLibrary(saved?.library_id || '');
+    setFolder(saved?.folder_id || '');
+    setKeep(String(saved?.keep_episodes ?? KEEP_EPISODES));
   };
 
   useEffect(reset, [saved, savedFourK]);
 
   const missingName = Boolean(
-    !simple && ready && !open &&
+    arr && ready && !open &&
     ((saved.quality_profile_id && !saved.quality_profile_name) ||
       (saved.anime_quality_profile_id && !saved.anime_quality_profile_name)),
   );
@@ -265,6 +297,12 @@ export default function ServiceCard({ service, saved, onSaved, server = null, on
       if (!root && o.root_folders[0]) setRoot(o.root_folders[0].path);
       if (!profile && o.quality_profiles[0]) setProfile(String(o.quality_profiles[0].id));
       if (service === 'lidarr' && !kinds && o.metadata_profiles?.[0]) setKinds(String(o.metadata_profiles[0].id));
+      if (shelf) {
+        // Keep what's picked while Audiobookshelf still has it, else its first podcast library and folder.
+        const lib = o.libraries?.find((l) => l.id === library) || o.libraries?.[0];
+        setLibrary(lib?.id || '');
+        if (!lib?.folders.some((f) => f.id === folder)) setFolder(lib?.folders[0]?.id || '');
+      }
       setNotice(
         o.version
           ? t('Connected to {name} {version}.', { name: NAME[service], version: o.version })
@@ -292,7 +330,9 @@ export default function ServiceCard({ service, saved, onSaved, server = null, on
     try {
       const body = simple
         ? { url, api_key: key || null }
-        : { url, api_key: key || null, root_folder: root, quality_profile_id: Number(profile) };
+        : shelf
+          ? { url, api_key: key || null, library_id: library, folder_id: folder, keep_episodes: Number(keep) }
+          : { url, api_key: key || null, root_folder: root, quality_profile_id: Number(profile) };
       if (service === 'radarr') body.minimum_availability = availability;
       if (service === 'lidarr') body.metadata_profile_id = Number(kinds);
       if (anime) {
@@ -378,6 +418,13 @@ export default function ServiceCard({ service, saved, onSaved, server = null, on
   const folders = options ? options.root_folders.map((f) => f.path) : saved?.root_folder ? [saved.root_folder] : [];
   const profiles = options ? options.quality_profiles : [];
   const releaseKinds = options?.metadata_profiles || [];
+  // Audiobookshelf's podcast libraries: from Test, or what's saved.
+  const libraries = options?.libraries
+    || (saved?.library_id
+      ? [{ id: saved.library_id, name: saved.library_name, folders: [{ id: saved.folder_id, path: saved.folder_path }] }]
+      : []);
+  const libraryFolders = libraries.find((l) => l.id === library)?.folders || [];
+  const keepOk = /^\d{1,4}$/.test(keep) && Number(keep) <= 1000;
   const lidarr = service === 'lidarr';
   const badge = [
     server?.is_4k && '4K',
@@ -393,7 +440,11 @@ export default function ServiceCard({ service, saved, onSaved, server = null, on
       : named
         ? t('Requested {what} go to the default {name}.', { what: WHAT[service], name: NAME[service] })
         : t('Requested {what} go to {name}.', { what: WHAT[service], name: NAME[service] });
-  const canSave = simple ? !!url : !!(url && root && profile && (!lidarr || kinds));
+  const canSave = simple
+    ? !!url
+    : shelf
+      ? !!(url && library && folder && keepOk)
+      : !!(url && root && profile && (!lidarr || kinds));
 
   const dialog = open && (
     <EditDialog
@@ -420,11 +471,48 @@ export default function ServiceCard({ service, saved, onSaved, server = null, on
         <input className="field" type="password" autoComplete="off" aria-label={t('{label} API key', { label })}
           placeholder={saved?.api_key_set ? t('API key saved (paste a new one to change it)') : t('API key')}
           value={key} onChange={(e) => setKey(e.target.value)} />
-        {!simple && !options && !ready && (
+        {arr && !options && !ready && (
           <p className="text-sm text-zinc-400">{t('Press Test to load its folders and quality profiles.')}</p>
         )}
+        {shelf && !options && !ready && (
+          <p className="text-sm text-zinc-400">{t('Press Test to load its podcast libraries.')}</p>
+        )}
       </FieldGroup>
-      {!simple && (options || ready) && (
+      {shelf && (options || ready) && (
+        <FieldGroup title={t('Where new {what} go', { what: WHAT[service] })}>
+          <label className="block text-sm">
+            <span className="mb-1 block text-zinc-400">{t('Podcast library')}</span>
+            <select className="field" aria-label={t('{label} podcast library', { label })} value={library}
+              onChange={(e) => {
+                setLibrary(e.target.value);
+                setFolder(libraries.find((l) => l.id === e.target.value)?.folders[0]?.id || '');
+              }}>
+              {libraries.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+            </select>
+          </label>
+          <label className="block text-sm">
+            <span className="mb-1 block text-zinc-400">{t('Folder for new {what}', { what: WHAT[service] })}</span>
+            <select className="field" aria-label={t('{label} folder', { label })} value={folder} onChange={(e) => setFolder(e.target.value)}>
+              {libraryFolders.map((f) => <option key={f.id} value={f.id}>{f.path}</option>)}
+            </select>
+          </label>
+          <label className="block text-sm">
+            <span className="mb-1 block text-zinc-400">{t('Episodes to keep of each podcast (0 keeps them all)')}</span>
+            <input className="field" inputMode="numeric" aria-label={t('{label} episodes to keep', { label })}
+              aria-invalid={!keepOk} aria-describedby={keepOk ? undefined : 'keep-episodes-wrong'}
+              value={keep} onChange={(e) => setKeep(e.target.value.trim())} />
+          </label>
+          {!keepOk && (
+            <p id="keep-episodes-wrong" className="text-sm text-red-400">
+              {t('Type a whole number from 0 to 1000.')}
+            </p>
+          )}
+          <p className="text-sm text-zinc-400">
+            {t('The newest 3 episodes download once a podcast is approved (fewer if it keeps fewer); new ones come on their own after that.')}
+          </p>
+        </FieldGroup>
+      )}
+      {arr && (options || ready) && (
         <FieldGroup title={t('Where new {what} go', { what: WHAT[service] })}>
           <label className="block text-sm">
             <span className="mb-1 block text-zinc-400">{t('Folder for new {what}', { what: WHAT[service] })}</span>
@@ -529,8 +617,14 @@ export default function ServiceCard({ service, saved, onSaved, server = null, on
             rows={[
               [t('Address'), saved.url],
               [t('API key'), saved.api_key_set ? t(HIDDEN) : t('Not set')],
-              !simple && [t('Folder'), saved.root_folder],
-              !simple && [t('Quality'), profileName(saved.quality_profile_id, saved.quality_profile_name)],
+              arr && [t('Folder'), saved.root_folder],
+              arr && [t('Quality'), profileName(saved.quality_profile_id, saved.quality_profile_name)],
+              shelf && [t('Podcast library'), saved.library_name || saved.library_id],
+              shelf && [t('Folder'), saved.folder_path],
+              shelf && [
+                t('Episodes kept'),
+                saved.keep_episodes === 0 ? t('All of them') : String(saved.keep_episodes ?? KEEP_EPISODES),
+              ],
               lidarr && [t('Release types'), saved.metadata_profile_name || t('Profile {id}', { id: saved.metadata_profile_id })],
               service === 'radarr' && [t('Starts looking'), STARTS[saved.minimum_availability] || STARTS.released],
               anime && [t('Anime folder'), saved.anime_root_folder || sameAsOthers],

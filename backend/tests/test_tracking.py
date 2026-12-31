@@ -579,8 +579,18 @@ def test_problem_types_have_to_fit(app, ready, fakes):
     report(kid, {"type": "other", "request_id": req["id"], "note": "The ending is cut off"})
     assert report(kid, {"type": "wrong", "request_id": req["id"]})["type_label"] == "Wrong movie"
     types = {t["type"]: t for t in kid.get("/api/problems/types").json()}
-    assert types["episodes"]["kinds"] == ["tv"]
-    assert types["other"]["kinds"] == ["book", "comic", "game", "manga", "movie", "music", "tv"]
+    assert types["episodes"]["kinds"] == ["podcast", "tv"]
+    assert types["other"]["kinds"] == [
+        "book",
+        "comic",
+        "game",
+        "magazine",
+        "manga",
+        "movie",
+        "music",
+        "podcast",
+        "tv",
+    ]
     assert types["other"]["note_needed"] and not types["wrong"]["note_needed"]
     # Each kind gets its own words; older apps read "label".
     assert types["play"]["labels"] == {
@@ -591,6 +601,8 @@ def test_problem_types_have_to_fit(app, ready, fakes):
         "game": "Won't start",
         "music": "Won't play, or stops partway",
         "manga": "Won't open",
+        "magazine": "Won't open",
+        "podcast": "Won't play, or stops partway",
     }
     assert types["play"]["label"] == "Won't play or open"
     assert [t for t, x in types.items() if "movie" in x["kinds"]] == [

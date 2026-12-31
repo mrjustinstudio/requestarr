@@ -38,6 +38,10 @@ NOUN = {
     "comic": "comic",
     "music": "album",
     "manga": "manga series",
+    "magazine": "magazine",
+    "podcast": "podcast",
+    "youtube": "YouTube channel",
+    "subtitles": "subtitle request",
 }
 PLURAL = {
     "movie": "movies",
@@ -47,6 +51,10 @@ PLURAL = {
     "comic": "comics",
     "music": "albums",
     "manga": "manga series",
+    "magazine": "magazines",
+    "podcast": "podcasts",
+    "youtube": "YouTube channels",
+    "subtitles": "subtitle requests",
 }
 # "Your account isn't set up to request movies.": one sentence for each kind.
 NOT_SET_UP = {
@@ -57,6 +65,10 @@ NOT_SET_UP = {
     "comic": keep("Your account isn't set up to request comics."),
     "music": keep("Your account isn't set up to request music."),
     "manga": keep("Your account isn't set up to request manga."),
+    "magazine": keep("Your account isn't set up to request magazines."),
+    "podcast": keep("Your account isn't set up to request podcasts."),
+    "youtube": keep("Your account isn't set up to request YouTube channels."),
+    "subtitles": keep("Your account isn't set up to request subtitles."),
 }
 
 
@@ -246,6 +258,34 @@ def _too_many(kind: str, n: int, days: int, **v) -> str:
                 "That's {units} games, but you have {remaining} of your {n} games for the last day left.",
                 **v,
             )
+        if kind == "magazine":
+            return tr_n(
+                n,
+                "That's {units} magazines, but you have {remaining} of your {n} magazine for the last day left.",
+                "That's {units} magazines, but you have {remaining} of your {n} magazines for the last day left.",
+                **v,
+            )
+        if kind == "podcast":
+            return tr_n(
+                n,
+                "That's {units} podcasts, but you have {remaining} of your {n} podcast for the last day left.",
+                "That's {units} podcasts, but you have {remaining} of your {n} podcasts for the last day left.",
+                **v,
+            )
+        if kind == "youtube":
+            return tr_n(
+                n,
+                "That's {units} YouTube channels, but you have {remaining} of your {n} YouTube channel for the last day left.",
+                "That's {units} YouTube channels, but you have {remaining} of your {n} YouTube channels for the last day left.",
+                **v,
+            )
+        if kind == "subtitles":
+            return tr_n(
+                n,
+                "That's {units} subtitle requests, but you have {remaining} of your {n} subtitle request for the last day left.",
+                "That's {units} subtitle requests, but you have {remaining} of your {n} subtitle requests for the last day left.",
+                **v,
+            )
         if kind == "manga":
             return tr_n(
                 n,
@@ -295,6 +335,38 @@ def _too_many(kind: str, n: int, days: int, **v) -> str:
             n,
             "That's {units} games, but you have {remaining} of your {n} game for the last {days} days left.",
             "That's {units} games, but you have {remaining} of your {n} games for the last {days} days left.",
+            days=days,
+            **v,
+        )
+    if kind == "magazine":
+        return tr_n(
+            n,
+            "That's {units} magazines, but you have {remaining} of your {n} magazine for the last {days} days left.",
+            "That's {units} magazines, but you have {remaining} of your {n} magazines for the last {days} days left.",
+            days=days,
+            **v,
+        )
+    if kind == "podcast":
+        return tr_n(
+            n,
+            "That's {units} podcasts, but you have {remaining} of your {n} podcast for the last {days} days left.",
+            "That's {units} podcasts, but you have {remaining} of your {n} podcasts for the last {days} days left.",
+            days=days,
+            **v,
+        )
+    if kind == "youtube":
+        return tr_n(
+            n,
+            "That's {units} YouTube channels, but you have {remaining} of your {n} YouTube channel for the last {days} days left.",
+            "That's {units} YouTube channels, but you have {remaining} of your {n} YouTube channels for the last {days} days left.",
+            days=days,
+            **v,
+        )
+    if kind == "subtitles":
+        return tr_n(
+            n,
+            "That's {units} subtitle requests, but you have {remaining} of your {n} subtitle request for the last {days} days left.",
+            "That's {units} subtitle requests, but you have {remaining} of your {n} subtitle requests for the last {days} days left.",
             days=days,
             **v,
         )
@@ -350,6 +422,30 @@ def _used_up(kind: str, n: int, days: int) -> str:
                 "You've used your {n} game for the last day.",
                 "You've used your {n} games for the last day.",
             )
+        if kind == "magazine":
+            return tr_n(
+                n,
+                "You've used your {n} magazine for the last day.",
+                "You've used your {n} magazines for the last day.",
+            )
+        if kind == "podcast":
+            return tr_n(
+                n,
+                "You've used your {n} podcast for the last day.",
+                "You've used your {n} podcasts for the last day.",
+            )
+        if kind == "youtube":
+            return tr_n(
+                n,
+                "You've used your {n} YouTube channel for the last day.",
+                "You've used your {n} YouTube channels for the last day.",
+            )
+        if kind == "subtitles":
+            return tr_n(
+                n,
+                "You've used your {n} subtitle request for the last day.",
+                "You've used your {n} subtitle requests for the last day.",
+            )
         if kind == "manga":
             return tr_n(
                 n,
@@ -391,6 +487,34 @@ def _used_up(kind: str, n: int, days: int) -> str:
             n,
             "You've used your {n} game for the last {days} days.",
             "You've used your {n} games for the last {days} days.",
+            days=days,
+        )
+    if kind == "magazine":
+        return tr_n(
+            n,
+            "You've used your {n} magazine for the last {days} days.",
+            "You've used your {n} magazines for the last {days} days.",
+            days=days,
+        )
+    if kind == "podcast":
+        return tr_n(
+            n,
+            "You've used your {n} podcast for the last {days} days.",
+            "You've used your {n} podcasts for the last {days} days.",
+            days=days,
+        )
+    if kind == "youtube":
+        return tr_n(
+            n,
+            "You've used your {n} YouTube channel for the last {days} days.",
+            "You've used your {n} YouTube channels for the last {days} days.",
+            days=days,
+        )
+    if kind == "subtitles":
+        return tr_n(
+            n,
+            "You've used your {n} subtitle request for the last {days} days.",
+            "You've used your {n} subtitle requests for the last {days} days.",
             days=days,
         )
     if kind == "manga":
@@ -447,6 +571,34 @@ def _used_up_next(kind: str, n: int, days: int, when: str) -> str:
                 "You've used your {n} games for the last day. The next one frees up {when}.",
                 when=when,
             )
+        if kind == "magazine":
+            return tr_n(
+                n,
+                "You've used your {n} magazine for the last day. The next one frees up {when}.",
+                "You've used your {n} magazines for the last day. The next one frees up {when}.",
+                when=when,
+            )
+        if kind == "podcast":
+            return tr_n(
+                n,
+                "You've used your {n} podcast for the last day. The next one frees up {when}.",
+                "You've used your {n} podcasts for the last day. The next one frees up {when}.",
+                when=when,
+            )
+        if kind == "youtube":
+            return tr_n(
+                n,
+                "You've used your {n} YouTube channel for the last day. The next one frees up {when}.",
+                "You've used your {n} YouTube channels for the last day. The next one frees up {when}.",
+                when=when,
+            )
+        if kind == "subtitles":
+            return tr_n(
+                n,
+                "You've used your {n} subtitle request for the last day. The next one frees up {when}.",
+                "You've used your {n} subtitle requests for the last day. The next one frees up {when}.",
+                when=when,
+            )
         if kind == "manga":
             return tr_n(
                 n,
@@ -496,6 +648,38 @@ def _used_up_next(kind: str, n: int, days: int, when: str) -> str:
             n,
             "You've used your {n} game for the last {days} days. The next one frees up {when}.",
             "You've used your {n} games for the last {days} days. The next one frees up {when}.",
+            days=days,
+            when=when,
+        )
+    if kind == "magazine":
+        return tr_n(
+            n,
+            "You've used your {n} magazine for the last {days} days. The next one frees up {when}.",
+            "You've used your {n} magazines for the last {days} days. The next one frees up {when}.",
+            days=days,
+            when=when,
+        )
+    if kind == "podcast":
+        return tr_n(
+            n,
+            "You've used your {n} podcast for the last {days} days. The next one frees up {when}.",
+            "You've used your {n} podcasts for the last {days} days. The next one frees up {when}.",
+            days=days,
+            when=when,
+        )
+    if kind == "youtube":
+        return tr_n(
+            n,
+            "You've used your {n} YouTube channel for the last {days} days. The next one frees up {when}.",
+            "You've used your {n} YouTube channels for the last {days} days. The next one frees up {when}.",
+            days=days,
+            when=when,
+        )
+    if kind == "subtitles":
+        return tr_n(
+            n,
+            "You've used your {n} subtitle request for the last {days} days. The next one frees up {when}.",
+            "You've used your {n} subtitle requests for the last {days} days. The next one frees up {when}.",
             days=days,
             when=when,
         )

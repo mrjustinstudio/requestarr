@@ -32,6 +32,10 @@ WHAT = {
     "comic": "comics",
     "music": "music",
     "manga": "manga",
+    "magazine": "magazines",
+    "podcast": "podcasts",
+    "youtube": "YouTube channels",
+    "subtitles": "subtitles",
 }
 
 
@@ -85,6 +89,8 @@ def role_out(role: Role, profiles: int = 0) -> dict:
         "auto_4k_kinds": role.auto_4k_list,
         "limits": {k: role.limit(k) for k in KINDS},
         **{name: bool(getattr(role, column)) for name, column in RIGHTS.items()},
+        # Podcasts marked explicit are hidden (a limit, not a right).
+        "hide_explicit": bool(role.hide_explicit_podcasts),
         "profiles": profiles,
     }
 
@@ -150,6 +156,8 @@ def apply(role: Role, changes: dict) -> None:
     for name, column in RIGHTS.items():
         if name in changes and changes[name] is not None:
             setattr(role, column, bool(changes[name]))
+    if changes.get("hide_explicit") is not None:
+        role.hide_explicit_podcasts = bool(changes["hide_explicit"])
 
 
 def _taken_now(db: Session, clean: str) -> RoleProblem:
@@ -175,6 +183,8 @@ def create(db: Session, admin: User, name: str, changes: dict) -> dict:
         setattr(role, f"limit_{kind}", base.limit(kind))
     for column in RIGHTS.values():
         setattr(role, column, getattr(base, column))
+    # Off for a new role, whatever the User role has; the admin turns it on.
+    role.hide_explicit_podcasts = False
     apply(role, changes)
     with clash_means(db, lambda: _taken_now(db, clean)):
         db.add(role)
@@ -278,6 +288,10 @@ CANT_ASK = {
     "comic": keep("Your account can't ask for comics."),
     "music": keep("Your account can't ask for music."),
     "manga": keep("Your account can't ask for manga."),
+    "magazine": keep("Your account can't ask for magazines."),
+    "podcast": keep("Your account can't ask for podcasts."),
+    "youtube": keep("Your account can't ask for YouTube channels."),
+    "subtitles": keep("Your account can't ask for subtitles."),
 }
 
 

@@ -11,8 +11,8 @@ import { N, labels } from './i18n.js';
 // minutes), and a search still running for older words is stopped, so only
 // the newest words' answers ever show.
 
-export const KINDS = ['movie', 'tv', 'book', 'game', 'comic', 'music', 'manga', 'person'];
-export const KIND_NAMES = labels({ movie: N('Movies'), tv: N('TV'), book: N('Books'), game: N('Games'), comic: N('Comics'), music: N('Music'), manga: N('Manga'), person: N('People') });
+export const KINDS = ['movie', 'tv', 'book', 'game', 'comic', 'music', 'manga', 'magazine', 'podcast', 'person'];
+export const KIND_NAMES = labels({ movie: N('Movies'), tv: N('TV'), book: N('Books'), game: N('Games'), comic: N('Comics'), music: N('Music'), manga: N('Manga'), magazine: N('Magazines'), podcast: N('Podcasts'), person: N('People') });
 export const MIN_CHARS = 2;
 export const DEBOUNCE_MS = 300;
 export const CACHE_MS = 5 * 60 * 1000;
@@ -68,6 +68,13 @@ export class SearchCache {
 
 // The one the website keeps while it's open.
 export const sessionCache = new SearchCache();
+
+// A magazine's "ask for it by this name" card fits any words typed, so it
+// shows only when Magazines is the one kind searched, not among many.
+export function askOnlyAlone(row, many) {
+  if (!many || row.kind !== 'magazine' || !row.results) return row;
+  return { ...row, results: row.results.filter((item) => !item.ask) };
+}
 
 // A kind that isn't set up here (no Arcadarr, no TMDB or ComicVine key)
 // says so; with every kind searched, that row just doesn't show.
@@ -207,8 +214,9 @@ export function useLiveSearch({ call = api, cache = sessionCache, delay = DEBOUN
   }, []);
 
   const live = settled && tidy(q).length >= MIN_CHARS;
+  const picked = kindsFor(chips, kinds);
   const rows = live
-    ? kindsFor(chips, kinds).map((kind) => ({ kind, ...(entries[keyFor(kind, settled, platform)] || { status: 'loading' }) }))
+    ? picked.map((kind) => askOnlyAlone({ kind, ...(entries[keyFor(kind, settled, platform)] || { status: 'loading' }) }, picked.length > 1))
     : [];
   const waiting = tidy(q).length >= MIN_CHARS && same(q) !== same(settled);
   const loading = rows.some((r) => r.status === 'loading');

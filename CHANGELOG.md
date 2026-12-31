@@ -5,6 +5,115 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.10.0-beta.2] - 2026-12-31
+
+A beta: the image tag is `:beta` (or `:0.10.0-beta.2`); `:latest` stays on 0.9.1.
+
+**Before you update:** nothing has to be done by hand. Requestarr backs up its database before
+it changes it (schema 25 to 29), and everything you set up keeps working. Podcasts, YouTube
+channels and subtitles show nothing until an admin sets them up on Settings, Connections.
+Magazines need a Bindarr that has them.
+
+### Added
+
+- System, Logs has **Clear** (it asks first, then empties the whole on-screen list, every level;
+  the log files are kept), **Show older** for lines past the newest 200, and a **Log files** list
+  with a **Download** button for each file, as in Radarr and Sonarr. The server could already do
+  all three; the page couldn't. Log lines show your own time zone, file sizes use your language's
+  decimal mark, and the page says when log files are off.
+- **Magazines.** Ask for a magazine by its name, through Bindarr. Search shows the magazines
+  Bindarr already has (with the publisher and how many issues are in), then, with Magazines
+  picked, a card to ask for the name as typed. Capitals, accents and apostrophes don't count, so "Élan" and "elan" are one
+  request, and others asking for the same name join it. Approving it adds the magazine to Bindarr
+  wanting new issues and has Bindarr look for them by that name; the request is ready once the
+  first issue is in, with a Read link to Bookend when Bookend is connected. A name Bindarr has already isn't asked for
+  again. A name counts as one magazine against a limit. Problem reports fit magazines, with the
+  fix done in Bindarr. Needs a Bindarr with magazines; an older one shows none ("Update Bindarr to
+  ask for magazines" for admins). On the update, roles that could ask for every kind (both
+  starting roles, and any role with all seven kinds) can ask for magazines too, and auto-approve
+  lists that had every kind gain magazines; a role or person with fewer kinds gains nothing. Each
+  Magazines limit starts as the Comics limit: each role's, each person's and the server's default.
+  Database schema 26 (two new columns; an upgrade keeps everything). Not in the phone and TV apps
+  yet.
+- **Podcasts, through Audiobookshelf.** Connect Audiobookshelf (Settings, Connections) with an API
+  key made by an admin account, then pick its podcast library, the folder in it, and how many
+  episodes to keep of each podcast (10 unless changed; 0 keeps them all). Search finds podcasts in
+  Apple's podcast directory through Audiobookshelf's own search, in each person's country, with
+  who makes each one, how many episodes it has and Explicit when the podcast's own label says so. What a request keeps
+  comes from that search, not from the browser. Approving it searches again and adds the podcast
+  with that answer's feed address, in the library folder as Audiobookshelf has it then, with new
+  episodes downloading on their own and the newest three at once (asked for once more if none is in
+  half an hour later); it's ready once an episode is in, with a Listen link to Bookend's page for it when
+  Bookend is connected. A podcast Audiobookshelf has already isn't asked for again, one added there
+  by hand in the meantime is used as it is (by Apple's number or its feed), and one taken out of
+  Audiobookshelf shows as removed. A folder name another podcast has gets Apple's number after it.
+  A podcast counts as one against a limit. Search cards, request rows and Approvals say
+  **Explicit** when the podcast's own label says so, and a role can **hide explicit podcasts**
+  (Settings, Roles; off for every role unless turned on). Many ordinary shows are marked explicit
+  for swearing, which the option says. Its people don't find those in search, can't ask for or
+  join them (not through the API either), can't report one, and nobody can ask for one for
+  them; others' requests for them aren't shown to it. Requests made before it's turned on stay.
+  Admins are never limited by it, and request managers still see every request to approve.
+  Problem reports fit podcasts, with the fix done in Audiobookshelf. Audiobookshelf sends no
+  webhooks, so its requests are followed on the regular check (the tracking box lists it with the
+  others). On the update, roles that could ask for every
+  kind (both starting roles, and any role with all eight kinds) can ask for podcasts too, and
+  auto-approve lists that had every kind gain podcasts; a role or person with fewer kinds gains
+  nothing. Each Podcasts limit starts as the Music limit: each role's, each person's and the
+  server's default. Database schema 27 (four new columns: the Podcasts limits, the role option,
+  and a request's Explicit mark; an upgrade keeps everything). Not in the phone and TV apps yet.
+- **YouTube channels, added by hand.** Off unless an admin ticks **Take requests for YouTube
+  channels** (Settings, Connections, YouTube channels; `GET`/`PUT /api/settings/youtube`); while
+  off, Search, roles and asking treat YouTube like a kind that isn't set up, and turning it off
+  keeps the requests already made. When on, Search offers Ask for a YouTube channel: paste the
+  channel's address (`youtube.com/@name`, `/channel/UC…`, `/c/…` or `/user/…`; handles in any
+  alphabet, as browsers copy them or as typed), type its name, or both. Requestarr only checks the address looks like a channel's; it never opens it or asks
+  YouTube or Pinchflat anything. Approving sends nothing: the channel waits under Approvals,
+  YouTube channels to add, with its address, until someone adds it by hand (in Pinchflat or
+  another tool) and presses Mark done (`POST /api/requests/{id}/done`), and whoever asked hears
+  it's in; one that can't be found can be declined there. Pinchflat's address on the same card
+  is optional and only adds an Open Pinchflat link. Auto-approve only skips the approval, and
+  admins hear about each channel to add. The same channel however it's written, or the same
+  name, joins the first request. A channel counts as one against a limit; problem reports
+  aren't offered. `GET /api/requests` takes `kind` to list one kind. On the update, roles
+  and auto-approve lists that had every kind (podcasts too) gain YouTube channels; each YouTube
+  limit starts as the Podcasts one. Database schema 28 (two new columns, the YouTube limits; an
+  upgrade keeps everything). Not in the phone and TV apps yet.
+- **Subtitles, through Bazarr.** Connect Bazarr on Settings, Connections (address and API key,
+  with Test; Bazarr connects to Radarr and Sonarr itself). Until it's set up nothing about
+  subtitles shows anywhere, and while Bazarr is down or slow every page loads as usual without
+  it (the subtitle parts load on their own after the page and give up after a few seconds;
+  Bazarr's lists are read in the background and kept, and a Bazarr that fails is left alone for
+  a minute). A
+  movie's page, each episode of an open season, and My requests then show the subtitle languages
+  there (inside the video too) and the ones Bazarr's language profile still wants, or No
+  subtitles yet. Only titles on the server ask Bazarr anything. Ask about subtitles asks for a
+  language as missing, or for one that's there as wrong or out of sync (`POST /api/requests`
+  with kind `subtitles`); the same language and problem joins the first request. It goes through
+  approvals, roles, auto-approve and limits like other requests, with Subtitles as its own kind
+  on roles and limits. Approving has Bazarr search for missing ones, sync an out-of-sync file
+  with the video, or, for wrong ones, search every subtitle site and download the best match of
+  the same kind (hearing impaired, forced) from a different site than the one that was wrong.
+  The file is read again on approval, so one Radarr or Sonarr renamed is still found. Whoever
+  asked hears when they're in, or that none were found once Bazarr's search is done (six hours
+  at most, also when Bazarr can't read that title's history); a failed request can be approved
+  again to try again, and admins' alert targets count it with ready requests. Older Bazarrs that
+  search before answering, or have no job queue, work too. Requestarr never deletes a subtitle
+  file (Bazarr's delete and blacklist are never used), and a file Bazarr didn't make itself (put
+  there by someone, or uploaded through Bazarr) waits for an approver, with a note saying so,
+  even for people whose requests approve themselves: for out of sync the file synced, for wrong
+  every file in that language. Export my data has what was asked, not the server's file paths. New: `GET /api/subtitles/languages`,
+  `GET /api/subtitles/movie/{tmdb_id}`, `GET /api/subtitles/tv/{tvdb_id}/season/{number}` and
+  `POST /api/subtitles/requests`, which answer empty while subtitles aren't set up; a Follow
+  subtitle requests timer (every 5 minutes) on Status. On the update, roles that can ask for a
+  better copy of movies or TV (both starting roles among them) can ask for subtitles; auto-approve
+  lists don't gain them, so those requests wait for approval until a role says otherwise. Each
+  Subtitles limit starts as the Movies one. Database schema 29 (two new columns, the Subtitles
+  limits; an upgrade keeps everything). Bazarr's API limits: one Radarr and one Sonarr, so
+  subtitles show for those; "wrong" only finds languages in the title's language profile; a new
+  download in the same language may replace the old file of the same name. Not in the phone and
+  TV apps yet.
+
 ## [0.10.0-beta.1] - 2026-12-30
 
 A beta: the image tag is `:beta` (or `:0.10.0-beta.1`); `:latest` stays on 0.9.1.
@@ -903,7 +1012,8 @@ use, with Ombi's users and open requests copied in. That history isn't part of t
 - **App keys** so another app can ask for games for people (described in `docs/openapi.json`).
 - **Docker image** for amd64 and arm64 that runs as `PUID:PGID`, never as root.
 
-[Unreleased]: https://github.com/mrjustinstudio/requestarr/compare/v0.10.0-beta.1...HEAD
+[Unreleased]: https://github.com/mrjustinstudio/requestarr/compare/v0.10.0-beta.2...HEAD
+[0.10.0-beta.2]: https://github.com/mrjustinstudio/requestarr/releases/tag/v0.10.0-beta.2
 [0.10.0-beta.1]: https://github.com/mrjustinstudio/requestarr/releases/tag/v0.10.0-beta.1
 [0.9.1]: https://github.com/mrjustinstudio/requestarr/releases/tag/v0.9.1
 [0.9.0]: https://github.com/mrjustinstudio/requestarr/releases/tag/v0.9.0

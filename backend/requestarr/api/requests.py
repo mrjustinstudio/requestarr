@@ -22,6 +22,7 @@ from ..models import (
     KIND_MOVIE,
     KIND_MUSIC,
     KIND_TV,
+    KIND_YOUTUBE,
     KINDS,
     STATUS_APPROVED,
     STATUS_AVAILABLE,
@@ -56,6 +57,7 @@ from ..services import (
     searches,
     titles,
     unlisted,
+    youtube,
 )
 from ..services.arr import ArrError
 from ..services.discover import rows as discover_rows
@@ -64,7 +66,9 @@ from ..services.words import now, tr
 router = APIRouter(tags=["requests"])
 
 
-Kind = Literal["movie", "tv", "book", "game", "comic", "music", "manga"]
+Kind = Literal[
+    "movie", "tv", "book", "game", "comic", "music", "manga", "magazine", "podcast", "youtube", "subtitles"
+]
 Format = Literal["ebook", "audiobook"]
 Ident = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[^\s]+$")]
 SeasonNo = Annotated[int, Field(ge=0, le=1000)]
@@ -102,6 +106,29 @@ class NewRequest(BaseModel):
     server_id: int | None = Field(default=None, gt=0)
     quality_profile_id: int | None = Field(default=None, gt=0)
     root_folder: str | None = Field(default=None, min_length=1, max_length=512)
+    # Magazines: the name, as typed (the server trims it and cuts it to 120
+    # characters). Podcasts: the title Search showed, to find it again in
+    # Audiobookshelf's search (what's kept is read from there). YouTube
+    # channels: its name, with or instead of ``link``.
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    # YouTube channels: the channel's address (youtube.com/@name,
+    # /channel/UC…, /c/… or /user/…), checked, never opened.
+    # As pasted: other alphabets come percent-encoded (youtube.LINK_MAX).
+    link: str | None = Field(default=None, min_length=1, max_length=2048)
+    # Subtitles: which language, for what, and what's wrong (SubtitlesAsk).
+    subtitles: SubtitlesAsk | None = None
+
+
+class SubtitlesAsk(BaseModel):
+    """Subtitles: one language of a movie (with tmdb_id) or an episode (with
+    tvdb_id, season and episode), missing, wrong or out of sync."""
+
+    media: Literal["movie", "episode"]
+    season: int | None = Field(default=None, ge=0, le=1000)
+    episode: int | None = Field(default=None, ge=0, le=100000)
+    # Bazarr's two-letter code (or three, where there's none).
+    language: str = Field(min_length=2, max_length=8, pattern=r"^[A-Za-z]{2,3}(-[A-Za-z]{2,4})?$")
+    problem: Literal["missing", "wrong", "sync"]
 
 
 class Decline(BaseModel):
@@ -202,10 +229,17 @@ def _out(db: Session, reqs: list[MediaRequest], viewer: User | None = None) -> l
         for b in {r.batch for r in reqs if r.batch}
     }
     out = []
+    # Where admins add YouTube channels by hand (Settings, Connections, YouTube channels).
+    pinchflat = (
+        youtube.pinchflat(db)
+        if viewer is not None and viewer.can_manage and any(r.kind == KIND_YOUTUBE for r in reqs)
+        else None
+    )
     for r in reqs:
         row = requesting.request_out(r, names)
         row["batch_label"] = labels.get(r.batch)
         ids = joined.get(r.id, [])
+        row["pinchflat"] = pinchflat if r.kind == KIND_YOUTUBE else None
         if viewer is not None and viewer.can_manage:
             row["followers"] = [n for n in _user_names(db, ids)]
         else:
@@ -236,9 +270,26 @@ def _user_names(db: Session, ids: list[int]) -> list[str]:
 
 
 def _can_see(db: Session, req: MediaRequest, user: User) -> bool:
-    if user.sees_others or req.user_id == user.id:
+    if req.user_id == user.id or user.id in followers.follower_ids(db, [req.id]).get(req.id, []):
         return True
-    return user.id in followers.follower_ids(db, [req.id]).get(req.id, [])
+    return user.sees_others and not (req.explicit and _hides_explicit(user))
+
+
+def _hides_explicit(user: User) -> bool:
+    """Others' requests for podcasts marked explicit are hidden from it:
+    its role hides those. Not from admins and request managers, who handle
+    everyone's requests."""
+    return user.hides_explicit_podcasts and not user.can_manage
+
+
+def _shown_to(user: User):
+    """The requests a role that sees everyone's is shown: without others'
+    requests for podcasts marked explicit when it hides those (its own, and
+    ones it joined, stay). None when nothing is hidden."""
+    if not _hides_explicit(user):
+        return None
+    joined = select(RequestFollower.request_id).where(RequestFollower.user_id == user.id)
+    return or_(MediaRequest.explicit.is_(False), MediaRequest.user_id == user.id, MediaRequest.id.in_(joined))
 
 
 def _get(db: Session, request_id: int) -> MediaRequest:
@@ -250,7 +301,7 @@ def _get(db: Session, request_id: int) -> MediaRequest:
 
 @router.get("/search")
 def search(
-    kind: Literal["movie", "tv", "book", "game", "comic", "music", "manga", "person"],
+    kind: Literal["movie", "tv", "book", "game", "comic", "music", "manga", "magazine", "podcast", "person"],
     request: Request,
     q: str = Query(min_length=1, max_length=200),
     platform: str | None = Query(default=None, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$"),
@@ -280,7 +331,7 @@ def search(
             found = people.search(db, q, regional.for_user(db, user))
         else:
             found = followers.mark(
-                db, user, kind, requesting.search(db, kind, q, platform, admin=user.is_admin)
+                db, user, kind, requesting.search(db, kind, q, platform, admin=user.is_admin, user=user)
             )
     except titles.TitleProblem as e:
         raise HTTPException(status_code=e.status, detail=str(e)) from e
@@ -654,6 +705,7 @@ def ask_better(
 @router.get("/requests")
 def list_requests(
     status: str | None = None,
+    kind: Kind | None = None,
     mine: bool = False,
     limit: int = Query(default=100, ge=1, le=500),
     user: User = Depends(current_user),
@@ -665,10 +717,14 @@ def list_requests(
     if mine or not user.sees_others:
         joined = select(RequestFollower.request_id).where(RequestFollower.user_id == user.id)
         stmt = stmt.where(or_(MediaRequest.user_id == user.id, MediaRequest.id.in_(joined)))
+    elif (shown := _shown_to(user)) is not None:
+        stmt = stmt.where(shown)
     if status:
         if status not in STATUSES:
             raise HTTPException(status_code=422, detail=tr("Unknown status."))
         stmt = stmt.where(MediaRequest.status == status)
+    if kind:
+        stmt = stmt.where(MediaRequest.kind == kind)
     return _out(db, list(db.scalars(stmt)), user)
 
 
@@ -789,7 +845,8 @@ def my_requests(
     joined = select(RequestFollower.request_id).where(RequestFollower.user_id == user.id)
     yours = or_(MediaRequest.user_id == user.id, MediaRequest.id.in_(joined))
     if whose == "everyone":
-        yours = MediaRequest.id.is_not(None)
+        shown = _shown_to(user)
+        yours = MediaRequest.id.is_not(None) if shown is None else shown
     match = [yours]
     if show != "all":
         match.append(MediaRequest.status.in_(SHOW[show]))
@@ -878,6 +935,9 @@ def make_request(
             four_k=body.four_k,
             made_by=made_by,
             picked=picked,
+            name=body.name if body.kind in ("magazine", "podcast", "youtube") else None,
+            link=body.link if body.kind == "youtube" else None,
+            subtitles=body.subtitles.model_dump() if body.kind == "subtitles" and body.subtitles else None,
         )
     except requesting.RequestProblem as e:
         raise _problem(e) from e
@@ -1070,6 +1130,20 @@ def approve(
     # TmdbError, CatalogProblem, RequestProblem...), written in its own words with
     # at most an error's class name or an app's own short message (arr._why);
     # never a trace, and no httpx, database or file system error text.
+    # codeql[py/stack-trace-exposure]
+    return _out(db, [req], admin)[0]
+
+
+@router.post("/requests/{request_id}/done")
+def mark_done(
+    request_id: int, admin: User = Depends(require_manager), db: Session = Depends(get_session)
+) -> dict:
+    """A YouTube channel someone added by hand (in Pinchflat, say): it's ready."""
+    try:
+        req = requesting.mark_done(db, _get(db, request_id), admin)
+    except requesting.RequestProblem as e:
+        raise _problem(e) from e
+    # Reviewed: the only errors here are mark_done's own two sentences.
     # codeql[py/stack-trace-exposure]
     return _out(db, [req], admin)[0]
 

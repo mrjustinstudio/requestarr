@@ -27,6 +27,14 @@ export function onServer(item) {
   if (item.kind === 'manga' && item.have > 0) {
     return { kind: 'manga', provider: 'anilist', foreign_id: item.foreign_id };
   }
+  // A magazine with issues in Bindarr (by its name's key).
+  if (item.kind === 'magazine' && item.in_bindarr && item.have > 0) {
+    return { kind: 'magazine', provider: 'name', foreign_id: item.foreign_id };
+  }
+  // A podcast with episodes in Audiobookshelf (by Apple's number).
+  if (item.kind === 'podcast' && item.in_audiobookshelf && item.have > 0) {
+    return { kind: 'podcast', provider: 'itunes', foreign_id: item.foreign_id };
+  }
   return null;
 }
 

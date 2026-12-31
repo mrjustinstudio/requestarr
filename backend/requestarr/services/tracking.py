@@ -34,9 +34,11 @@ from ..models import (
     KIND_BOOK,
     KIND_COMIC,
     KIND_GAME,
+    KIND_MAGAZINE,
     KIND_MANGA,
     KIND_MOVIE,
     KIND_MUSIC,
+    KIND_PODCAST,
     KIND_TV,
     STATUS_APPROVED,
     STATUS_AVAILABLE,
@@ -47,7 +49,20 @@ from ..models import (
     utcnow,
 )
 from ..saving import first_setting
-from . import better, comics, config, events, library, looking, manga, music, problems, progress
+from . import (
+    better,
+    comics,
+    config,
+    events,
+    library,
+    looking,
+    magazines,
+    manga,
+    music,
+    podcasts,
+    problems,
+    progress,
+)
 from .arr import GAME_ACTIVE, ArrError, ArrUnreachable
 from .words import now, say, say_n
 
@@ -62,13 +77,15 @@ SERVICE = {
     KIND_COMIC: "bindarr",
     KIND_MUSIC: "lidarr",
     KIND_MANGA: "bindarr",
+    KIND_MAGAZINE: "bindarr",
+    KIND_PODCAST: "audiobookshelf",
 }
 HOOK_TOKEN_KEY = "hook_token"
 
 # One check per service at a time; a webhook arriving mid-check asks for
 # one more run instead of starting a second.
-_locks = {s: threading.Lock() for s in config.SERVICES}
-_again = dict.fromkeys(config.SERVICES, False)
+_locks = {s: threading.Lock() for s in config.CHECKED}
+_again = dict.fromkeys(config.CHECKED, False)
 _last: dict[str, dict] = {}
 
 
@@ -364,6 +381,8 @@ STATE = {
     KIND_COMIC: comics.progress_state,
     KIND_MUSIC: _music_state,
     KIND_MANGA: manga.progress_state,
+    KIND_MAGAZINE: magazines.progress_state,
+    KIND_PODCAST: podcasts.progress_state,
 }
 
 # The id Radarr and Sonarr can find a movie or show by, whatever their own id.
@@ -473,7 +492,7 @@ def check_now(service: str | None = None) -> dict:
     """Run a check in its own database session, one per service at a time.
     A call while that service is being checked asks for one more run.
     Returns the counts added up over the services checked."""
-    names = [service] if service else list(config.SERVICES)
+    names = [service] if service else list(config.CHECKED)
     total: dict = {"checked": 0, "changed": 0, "ready": 0, "fixed": 0, "problems": []}
     for name in names:
         lock = _locks[name]

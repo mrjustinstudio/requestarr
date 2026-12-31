@@ -26,14 +26,19 @@ from ..models import (
     KIND_BOOK,
     KIND_COMIC,
     KIND_GAME,
+    KIND_MAGAZINE,
     KIND_MANGA,
     KIND_MOVIE,
     KIND_MUSIC,
+    KIND_PODCAST,
+    KIND_SUBTITLES,
     KIND_TV,
+    KIND_YOUTUBE,
     KINDS_4K,
     MEDIA_NAMES,
     OPEN_STATUSES,
     STATUS_APPROVED,
+    STATUS_AVAILABLE,
     STATUS_DECLINED,
     STATUS_DOWNLOADING,
     STATUS_FAILED,
@@ -57,13 +62,17 @@ from . import (
     followers,
     library,
     looking,
+    magazines,
     manga,
     music,
+    podcasts,
     progress,
     roles,
     routing,
     search_cache,
+    subtitles,
     tmdb,
+    youtube,
 )
 from .arr import ArrError, movie_result, series_result
 from .words import Words, english, keep, now, say, tr
@@ -78,6 +87,8 @@ SERVICE = {
     KIND_COMIC: "bindarr",
     KIND_MUSIC: "lidarr",
     KIND_MANGA: "bindarr",
+    KIND_MAGAZINE: "bindarr",
+    KIND_PODCAST: "audiobookshelf",
 }
 WHAT = {
     KIND_MOVIE: "Movies",
@@ -87,6 +98,10 @@ WHAT = {
     KIND_COMIC: "Comics",
     KIND_MUSIC: "Music",
     KIND_MANGA: "Manga",
+    KIND_MAGAZINE: "Magazines",
+    KIND_PODCAST: "Podcasts",
+    KIND_YOUTUBE: "YouTube channels",
+    KIND_SUBTITLES: "Subtitles",
 }
 # "Movies can't be requested yet: …": one sentence for each kind.
 NOT_READY = {
@@ -97,7 +112,18 @@ NOT_READY = {
     KIND_COMIC: keep("Comics can't be requested yet: an admin connects {service} on the Settings page."),
     KIND_MUSIC: keep("Music can't be requested yet: an admin connects {service} on the Settings page."),
     KIND_MANGA: keep("Manga can't be requested yet: an admin connects {service} on the Settings page."),
+    KIND_MAGAZINE: keep(
+        "Magazines can't be requested yet: an admin connects {service} on the Settings page."
+    ),
+    KIND_PODCAST: keep("Podcasts can't be requested yet: an admin connects {service} on the Settings page."),
 }
+# YouTube channels have no app to connect: someone adds them by hand, so
+# they're offered only while an admin has them turned on (off unless so).
+YOUTUBE_NOT_READY = keep(
+    "YouTube channels can't be requested yet: an admin turns them on under Settings, Connections."
+)
+# Subtitles come through Bazarr: offered only while it's connected.
+SUBTITLES_NOT_READY = keep("Subtitles can't be requested yet: an admin connects Bazarr on the Settings page.")
 OPEN = OPEN_STATUSES
 MAX_RESULTS = 20
 
@@ -147,6 +173,14 @@ def _title_of(kind: str, asked: dict) -> object:
         return asked.get("tmdb_id")
     if kind == KIND_TV:
         return asked.get("tvdb_id")
+    if kind == KIND_MAGAZINE:
+        return magazines.key(magazines.tidy(asked.get("name"))) or None
+    if kind == KIND_YOUTUBE:
+        return youtube.channel(asked.get("link")) or magazines.key(youtube.tidy(asked.get("name"))) or None
+    if kind == KIND_SUBTITLES:
+        ask = asked.get("subtitles") or {}
+        where = asked.get("tmdb_id") if ask.get("media") == "movie" else asked.get("tvdb_id")
+        return f"{ask.get('media')}:{where}:{ask.get('season')}:{ask.get('episode')}:{ask.get('language')}"
     return asked.get("foreign_id")
 
 
@@ -171,7 +205,12 @@ def ready_kinds(db: Session) -> list[str]:
     profile picked). Only these can be searched for and asked for, so the
     website and apps show only these."""
     ready = {s for s in set(SERVICE.values()) if config.is_ready(config.get_config(db, s))}
-    return [k for k in SERVICE if SERVICE[k] in ready]
+    kinds = [k for k in SERVICE if SERVICE[k] in ready]
+    if youtube.ready(db):
+        kinds.append(KIND_YOUTUBE)
+    if subtitles.ready(db):
+        kinds.append(KIND_SUBTITLES)
+    return kinds
 
 
 def allowed(user: User, kind: str, right: str | None = None) -> None:
@@ -185,6 +224,14 @@ def allowed(user: User, kind: str, right: str | None = None) -> None:
 
 
 def service_ready(db: Session, kind: str) -> None:
+    if kind == KIND_YOUTUBE:
+        if not youtube.ready(db):
+            raise RequestProblem(tr(YOUTUBE_NOT_READY), 503)
+        return
+    if kind == KIND_SUBTITLES:
+        if not subtitles.ready(db):
+            raise RequestProblem(tr(SUBTITLES_NOT_READY), 503)
+        return
     service = SERVICE[kind]
     if not config.is_ready(config.get_config(db, service)):
         raise RequestProblem(tr(NOT_READY[kind], service=service.title()), 503)
@@ -227,10 +274,17 @@ def four_k_ready(db: Session, user: User, kind: str) -> None:
 
 
 def search(
-    db: Session, kind: str, term: str, platform: str | None = None, *, admin: bool = False
+    db: Session,
+    kind: str,
+    term: str,
+    platform: str | None = None,
+    *,
+    admin: bool = False,
+    user: User | None = None,
 ) -> list[dict]:
-    """``admin``: an older Bindarr's manga answer says to update it, not
-    only that manga can't be asked for yet."""
+    """``admin``: an older Bindarr's manga or magazine answer says to
+    update it, not only that they can't be asked for yet. ``user``:
+    podcasts are searched in their country's Apple directory."""
     service_ready(db, kind)
     term = " ".join((term or "").split())
     if len(term) < 2:
@@ -244,6 +298,18 @@ def search(
             return manga.search(db, term)
         except manga.TooOld as e:
             raise RequestProblem(str(e) if admin else tr("Manga can't be asked for yet."), 502) from e
+        except catalog.CatalogProblem as e:
+            raise RequestProblem(str(e), e.status_code) from e
+    if kind == KIND_MAGAZINE:
+        try:
+            return magazines.search(db, term)
+        except magazines.TooOld as e:
+            raise RequestProblem(str(e) if admin else tr("Magazines can't be asked for yet."), 502) from e
+        except catalog.CatalogProblem as e:
+            raise RequestProblem(str(e), e.status_code) from e
+    if kind == KIND_PODCAST:
+        try:
+            return podcasts.search(db, term, user)
         except catalog.CatalogProblem as e:
             raise RequestProblem(str(e), e.status_code) from e
     if kind in (KIND_COMIC, KIND_MUSIC):
@@ -365,8 +431,15 @@ def _create(
     four_k: bool = False,
     made_by: User | None = None,
     picked: dict | None = None,
+    name: str | None = None,
+    link: str | None = None,
+    subtitles: dict | None = None,
 ) -> MediaRequest:
-    """``picks`` ({season: [episodes]}) or ``missing`` (a season number, or
+    """``subtitles``: for subtitles, {media, season, episode, language,
+    problem} with ``tmdb_id`` (a movie) or ``tvdb_id`` (a show's episode).
+    ``name``: a magazine's, as typed, or the podcast title shown (to
+    find it again in Audiobookshelf's search); a YouTube channel's, with or
+    instead of its ``link``. ``picks`` ({season: [episodes]}) or ``missing`` (a season number, or
     "all") ask a show for single episodes instead of whole seasons.
     ``along`` asks a long show for Watch as you go (services/along.py): the
     first seasons now, the next as the requester watches. ``four_k`` asks
@@ -377,8 +450,14 @@ def _create(
     role can ask for; it's approved by ``made_by`` at once and isn't
     stopped by their limit. ``picked`` (pick_where): the server, profile and
     folder picked when asking."""
-    if kind not in SERVICE:
-        raise RequestProblem(tr("Movies, TV, books, games, comics, music and manga can be requested."), 422)
+    if kind not in SERVICE and kind not in (KIND_YOUTUBE, KIND_SUBTITLES):
+        raise RequestProblem(
+            tr(
+                "Movies, TV, books, games, comics, music, manga, magazines, podcasts, YouTube channels and"
+                " subtitles can be requested."
+            ),
+            422,
+        )
     if made_by is not None:
         _their_role_allows(user, kind, four_k)
     allowed(user, kind)
@@ -388,10 +467,40 @@ def _create(
             raise RequestProblem(tr("In 4K, ask for the movie or whole seasons."), 422)
     else:
         service_ready(db, kind)
-    if kind in (KIND_COMIC, KIND_MUSIC, KIND_MANGA):
+    if kind == KIND_SUBTITLES:
+        return _create_subtitles(db, user, tmdb_id, tvdb_id, subtitles or {}, made_by)
+    if kind in (KIND_COMIC, KIND_MUSIC, KIND_MANGA, KIND_MAGAZINE, KIND_PODCAST, KIND_YOUTUBE):
         try:
             if kind == KIND_COMIC:
                 fields = comics.request_fields(db, foreign_id)
+            elif kind == KIND_YOUTUBE:
+                if provider not in (None, youtube.PROVIDER):
+                    raise catalog.CatalogProblem(
+                        tr("YouTube channels are asked for by address or name."), 422
+                    )
+                fields = youtube.request_fields(db, link, name)
+            elif kind == KIND_PODCAST:
+                if provider not in (None, podcasts.PROVIDER):
+                    raise catalog.CatalogProblem(
+                        tr("Podcasts come from Apple's podcast directory (provider itunes)."), 422
+                    )
+                try:
+                    fields = podcasts.request_fields(db, user, foreign_id, name)
+                except podcasts.Hidden:
+                    if made_by is None:
+                        raise
+                    # Asking for someone whose role hides it.
+                    raise catalog.CatalogProblem(
+                        tr(
+                            "{name}'s role can't ask for that. Pick someone else, or change their role.",
+                            name=_name(user),
+                        ),
+                        403,
+                    ) from None
+            elif kind == KIND_MAGAZINE:
+                if provider not in (None, magazines.PROVIDER):
+                    raise catalog.CatalogProblem(tr("Magazines are asked for by name."), 422)
+                fields = magazines.request_fields(db, name)
             elif kind == KIND_MANGA:
                 if provider not in (None, manga.PROVIDER):
                     raise catalog.CatalogProblem(tr("Manga come from AniList (provider anilist)."), 422)
@@ -400,13 +509,18 @@ def _create(
                 fields = music.request_fields(db, foreign_id)
         except catalog.AlreadyAsked as e:
             return join(db, user, e.requests, e.yours or str(e), made_by)
-        except manga.TooOld as e:
+        except (manga.TooOld, magazines.TooOld) as e:
             admin = (made_by or user).is_admin
-            raise RequestProblem(str(e) if admin else tr("Manga can't be asked for yet."), 502) from e
+            later = (
+                tr("Manga can't be asked for yet.")
+                if kind == KIND_MANGA
+                else tr("Magazines can't be asked for yet.")
+            )
+            raise RequestProblem(str(e) if admin else later, 502) from e
         except catalog.CatalogProblem as e:
             raise RequestProblem(str(e), e.status_code) from e
-        # A run, an arc, an issue, an album or a manga series counts as
-        # one, like a TV season.
+        # A run, an arc, an issue, an album, a manga series, a magazine, a
+        # podcast or a YouTube channel counts as one, like a TV season.
         if kind == KIND_MUSIC and picked:
             fields |= picked
         return save(db, user, fields, 1, made_by=made_by)
@@ -569,6 +683,32 @@ def _show_fields(info: dict) -> dict:
     }
 
 
+def _create_subtitles(
+    db: Session, user: User, tmdb_id: int | None, tvdb_id: int | None, ask: dict, made_by: User | None
+) -> MediaRequest:
+    """One language of a movie or an episode, missing, wrong or out of
+    sync (services/subtitles.py). A file Bazarr didn't make waits for an
+    approver, whoever asks."""
+    if ask.get("media") == "movie" and tvdb_id is not None:
+        raise RequestProblem(tr("Say which movie."), 422)
+    try:
+        fields, hold = subtitles.request_fields(
+            db,
+            media=ask.get("media"),
+            tmdb_id=tmdb_id,
+            tvdb_id=tvdb_id,
+            season_number=ask.get("season"),
+            episode=ask.get("episode"),
+            language=ask.get("language"),
+            problem=ask.get("problem"),
+        )
+    except catalog.AlreadyAsked as e:
+        return join(db, user, e.requests, e.yours or str(e), made_by)
+    except catalog.CatalogProblem as e:
+        raise RequestProblem(str(e), e.status_code) from e
+    return save(db, user, fields, 1, made_by=made_by, hold=hold)
+
+
 def _create_episodes(
     db: Session,
     user: User,
@@ -661,12 +801,20 @@ def _create_listed_game(
 
 
 def save(
-    db: Session, user: User, fields: dict, units: int, *, auto: bool = True, made_by: User | None = None
+    db: Session,
+    user: User,
+    fields: dict,
+    units: int,
+    *,
+    auto: bool = True,
+    made_by: User | None = None,
+    hold: bool = False,
 ) -> MediaRequest:
     """Check the limit, save the request, and approve it at once for admins
     and auto-approved profiles (unless ``auto`` is off). Made by an admin or
     request manager for ``user``: no limit check, and that person approves
-    it."""
+    it. ``hold``: it waits on Approvals whoever asked (subtitles that would
+    change a file Bazarr didn't make)."""
     if made_by is None:
         try:
             limits.check(db, user, fields["kind"], units)
@@ -690,7 +838,9 @@ def save(
         req.seasons or req.formats or req.platform or "",
         f" (made by user {made_by.id})" if made_by is not None else "",
     )
-    if made_by is not None:
+    if hold:
+        pass
+    elif made_by is not None:
         approve(db, req, made_by)
     elif auto and user.auto_approves(req.kind, bool(req.is_4k)):
         approve(db, req, user)
@@ -726,8 +876,31 @@ def approve(db: Session, req: MediaRequest, admin: User) -> MediaRequest:
     req.arr_id = added.get("id") if isinstance(added, dict) else None
     req.sent_at = utcnow()
     db.commit()
-    log.info("Request %s approved by user %s and sent to %s", req.id, admin.id, SERVICE[req.kind].title())
+    if req.kind == KIND_YOUTUBE:
+        log.info("Request %s approved by user %s, to add by hand", req.id, admin.id)
+    elif req.kind == KIND_SUBTITLES:
+        log.info("Request %s approved by user %s and sent to Bazarr", req.id, admin.id)
+        subtitles.approved(db, req)
+    else:
+        log.info("Request %s approved by user %s and sent to %s", req.id, admin.id, SERVICE[req.kind].title())
     events.request_decided(db, req)
+    return req
+
+
+def mark_done(db: Session, req: MediaRequest, admin: User) -> MediaRequest:
+    """A YouTube channel someone added by hand: it's ready, and the
+    people who asked hear so."""
+    if req.kind != KIND_YOUTUBE:
+        raise RequestProblem(tr("Only YouTube channels are marked done by hand."))
+    if req.status != STATUS_APPROVED:
+        raise RequestProblem(tr("Only approved YouTube channels can be marked done."))
+    old = req.status
+    req.status = STATUS_AVAILABLE
+    req.available_at = utcnow()
+    req.error = None
+    db.commit()
+    log.info("Request %s marked done by user %s", req.id, admin.id)
+    events.request_changed(db, req, old)
     return req
 
 
@@ -738,6 +911,12 @@ def problems_server(db: Session, req: MediaRequest) -> int | None:
 
 
 def send(db: Session, req: MediaRequest) -> dict:
+    if req.kind == KIND_YOUTUBE:
+        # Nothing is sent: someone adds it by hand (mark_done).
+        return {}
+    if req.kind == KIND_SUBTITLES:
+        # Queued in Bazarr; the subtitles timer follows it (no arr id).
+        return subtitles.send(db, req)
     service = SERVICE[req.kind]
     cfg = config.for_request(db, req) if service in config.SERVERS else config.get_config(db, service)
     if not config.is_ready(cfg):
@@ -754,6 +933,10 @@ def send(db: Session, req: MediaRequest) -> dict:
         return music.send(db, req)
     if req.kind == KIND_MANGA:
         return manga.send(cfg, req)
+    if req.kind == KIND_MAGAZINE:
+        return magazines.send(cfg, req)
+    if req.kind == KIND_PODCAST:
+        return podcasts.send(cfg, req)
     if req.redo:
         # Followed on the server that has the copy being replaced.
         req.server_id = problems_server(db, req)
@@ -1496,8 +1679,10 @@ def decline_many(
 def decline(db: Session, req: MediaRequest, admin: User, reason: str | None) -> MediaRequest:
     """Say no to a waiting or failed request, or close one whose movie or
     show was removed from Radarr/Sonarr (the reason then says so unless the
-    admin wrote one)."""
-    if req.status not in (STATUS_PENDING, STATUS_FAILED, STATUS_REMOVED):
+    admin wrote one). An approved YouTube channel nobody added yet can be
+    declined too (it couldn't be found, say)."""
+    to_add = req.kind == KIND_YOUTUBE and req.status == STATUS_APPROVED
+    if req.status not in (STATUS_PENDING, STATUS_FAILED, STATUS_REMOVED) and not to_add:
         raise RequestProblem(tr("Only waiting, failed or removed requests can be declined."))
     if req.needs_match and not (reason or "").strip():
         raise RequestProblem(tr("Say why, so they know."), 422)
@@ -1543,7 +1728,16 @@ def request_out(req: MediaRequest, names: dict[int, str] | None = None) -> dict:
         "platform_name": req.platform_name,
         "batch": req.batch,
         # Comics: "Series run · Image", "Story arc · 8 issues", "Issue".
-        "note": comics.note(req) or manga.note(req),
+        "note": comics.note(req)
+        or manga.note(req)
+        or magazines.note(req)
+        or podcasts.note(req)
+        or youtube.note(req)
+        or subtitles.note(req),
+        # Subtitles: the language, what was wrong, and the movie or episode.
+        "subtitles": subtitles.out(req),
+        # A YouTube channel: its address, as checked when asked for.
+        "channel": youtube.link_of(req) if req.kind == KIND_YOUTUBE else None,
         "source": req.source,
         "link": req.link,
         "status": req.status,
@@ -1558,6 +1752,8 @@ def request_out(req: MediaRequest, names: dict[int, str] | None = None) -> dict:
         "root_folder": req.root_folder,
         # Asked for in 4K (from the 4K Radarr or Sonarr).
         "is_4k": bool(req.is_4k),
+        # Podcasts: its own label marks it explicit.
+        "explicit": bool(req.explicit),
         "user_id": req.user_id,
         "user": names.get(req.user_id) if req.user_id else None,
         "decided_by": names.get(req.decided_by_id) if req.decided_by_id else None,

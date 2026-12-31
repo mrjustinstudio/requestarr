@@ -7,7 +7,7 @@ import { dateTimeText } from '../dates.js';
 import When from '../components/When.jsx';
 import { LoadingLines } from '../components/PageStates.jsx';
 
-const KIND_WORD = labels({ movie: N('Movie'), tv: N('TV show'), book: N('Book'), game: N('Game'), comic: N('Comic'), music: N('Album'), manga: N('Manga') });
+const KIND_WORD = labels({ movie: N('Movie'), tv: N('TV show'), book: N('Book'), game: N('Game'), comic: N('Comic'), music: N('Album'), manga: N('Manga'), magazine: N('Magazine'), podcast: N('Podcast') });
 const APP_WORD = { movie: 'Radarr', tv: 'Sonarr', music: 'Lidarr' };
 const STATUS_WORD = labels({ open: N('Open'), working: N('In progress'), resolved: N('Fixed'), wontfix: N("Can't fix") });
 const ACTIVE = ['open', 'working'];

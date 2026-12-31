@@ -19,6 +19,9 @@ import When from '../components/When.jsx';
 import { Spinner } from '../components/Searching.jsx';
 import { LoadingLines } from '../components/PageStates.jsx';
 import { imageSrc } from '../pictures.js';
+import { readable } from '../channels.js';
+import { SubtitlesSummary } from '../components/Subtitles.jsx';
+import { useSubtitlesOn } from '../subtitles.js';
 
 export const STATUS_LABEL = labels({
   pending: N('Waiting for approval'),
@@ -34,7 +37,8 @@ export const STATUS_LABEL = labels({
 });
 
 export function what(r) {
-  const words = whatOnly(r);
+  // A podcast its own label marks explicit says so, in words.
+  const words = r.explicit ? `${whatOnly(r)} · ${t('Explicit')}` : whatOnly(r);
   return r.is_4k ? t('{what}, in 4K', { what: words }) : words;
 }
 
@@ -55,7 +59,7 @@ function whatOnly(r) {
     return formats ? `${r.title} (${formats})` : r.title;
   }
   if (r.kind === 'game') return `${r.title} (${r.platform_name || r.platform})`;
-  if (r.kind === 'comic' || r.kind === 'manga') return r.note ? `${r.title} (${r.note})` : r.title;
+  if (['comic', 'manga', 'magazine', 'podcast', 'youtube', 'subtitles'].includes(r.kind)) return r.note ? `${r.title} (${r.note})` : r.title;
   if (r.kind === 'music' && r.author) return t('{title} by {author}', { title: r.title, author: r.author });
   return r.year ? `${r.title} (${r.year})` : r.title;
 }
@@ -87,7 +91,7 @@ export function Dot() {
   return <span className="@3xl:hidden"> · </span>;
 }
 
-export function RequestRow({ r, children, extra, showUser = false }) {
+export function RequestRow({ r, children, extra, showUser = false, subtitles = null }) {
   const to = titlePath(r);
   // Album covers are square.
   const shape = r.kind === 'music' ? 'aspect-square' : 'aspect-[2/3]';
@@ -123,6 +127,11 @@ export function RequestRow({ r, children, extra, showUser = false }) {
               : words}
           </div>
         ))}
+        {r.channel && (
+          <div className="mt-1 text-xs wrap-anywhere text-zinc-400">
+            {t('Channel')}: <a href={r.channel} target="_blank" rel="noopener noreferrer" className="text-amber-300 underline"><bdi>{readable(r.channel)}</bdi></a>
+          </div>
+        )}
         {r.made_by && (
           <div className="mt-1 text-xs text-zinc-400">
             {showUser && r.user
@@ -132,7 +141,13 @@ export function RequestRow({ r, children, extra, showUser = false }) {
         )}
         {r.along && <div className="mt-1 text-xs text-zinc-400">{r.along.line}</div>}
         {requestLooking(r).map((line) => <div key={line} className="mt-1 text-xs text-zinc-400">{line}</div>)}
+        {r.kind === 'subtitles' && r.subtitles?.bazarr_made === false && ['pending', 'failed'].includes(r.status) && (
+          <div className="mt-1 text-xs text-amber-300">
+            {t("Bazarr didn't make these subtitles: someone put the file there. Approving lets Bazarr replace or sync it.")}
+          </div>
+        )}
         {r.error && <div className="mt-1 text-xs text-red-400">{r.error}</div>}
+        <SubtitlesSummary info={subtitles} className="mt-1" />
         <BadgeProgress badge={badge} className="mt-2 max-w-xs" />
         <PlayLink play={r.play} title={r.title} className="mt-2" />
       </div>
@@ -181,6 +196,25 @@ export default function Requests({ me = null }) {
   const live = useLive(liveIds(page && page.requests));
   const rows = page && page.requests.map((r) => liveRow(r, live));
   const filtered = view.show !== 'all' || !!view.kind;
+  // Subtitle languages of the movies and shows here that are on the
+  // server, read after the list (Bazarr never holds the page up).
+  const subtitlesOn = useSubtitlesOn();
+  const [subs, setSubs] = useState({});
+  const subIds = (page?.requests || [])
+    .filter((r) => ['movie', 'tv'].includes(r.kind) && ['available', 'downloading'].includes(r.status))
+    .map((r) => r.id)
+    .slice(0, 100)
+    .join(',');
+  useEffect(() => {
+    if (!subtitlesOn || !subIds) return undefined;
+    let live = true;
+    api('/subtitles/requests', { method: 'POST', body: { ids: subIds.split(',').map(Number) } })
+      .then((got) => live && setSubs(got || {}))
+      .catch(() => live && setSubs({}));
+    return () => {
+      live = false;
+    };
+  }, [subtitlesOn, subIds]);
 
   const load = useCallback(async () => {
     const mine = ++asked.current;
@@ -315,7 +349,7 @@ export default function Requests({ me = null }) {
             // Everyone's requests: other people's are only to look at.
             const own = !everyone || !me || r.user_id === me.id || r.following;
             return (
-            <RequestRow key={r.id} r={r} showUser={everyone}
+            <RequestRow key={r.id} r={r} showUser={everyone} subtitles={subs[String(r.id)]}
               extra={(reporting === r.id && (
                 <ReportProblem kind={r.kind} title={r.title} target={{ request_id: r.id }} tvdbId={r.tvdb_id}
                   onCancel={() => setReporting(null)}
@@ -359,7 +393,7 @@ export default function Requests({ me = null }) {
                   {r.free_up.mine ? t('Still needed') : t('No longer needed')}
                 </button>
               )}
-              {rights.report && (['available', 'downloading'].includes(r.status) || badgeOf(r)?.stage === 'attention') && reporting !== r.id && !r.redo && (
+              {rights.report && !['youtube', 'subtitles'].includes(r.kind) && (['available', 'downloading'].includes(r.status) || badgeOf(r)?.stage === 'attention') && reporting !== r.id && !r.redo && (
                 <button className="btn-quiet h-10 w-36" onClick={() => { setReporting(r.id); setBettering(null); setNotice(null); }}>
                   {t('Report a problem')}
                 </button>
