@@ -1068,6 +1068,32 @@ describe('Asking first', () => {
 });
 
 describe('Connections', () => {
+  it("shows each app's own port in the example address", async () => {
+    const none = { url: null, root_folder: null, quality_profile_id: null, api_key_set: false, ready: false };
+    mockFetch({
+      'GET /api/auth/status': status(boss),
+      'GET /api/settings/services': { radarr: none, sonarr: none, lidarr: none, bindarr: none, arcadarr: none },
+      'GET /api/settings/limits': { days: 7, defaults: { movie: null, tv: null, book: null, game: null } },
+      'GET /api/settings/tmdb': { key_set: false },
+      'GET /api/settings/photos': { badges: true },
+      'GET /api/settings/alerts': ALERT_SETTINGS,
+      'GET /api/settings/ombi': { url: null, api_key_set: false },
+      'GET /api/settings/apps': [],
+      'GET /api/settings/tracking': { minutes: 5, hooks: {}, last: {} },
+      'GET /api/settings/reach': { servers: {} },
+    });
+    renderAt('/settings/connections');
+    const user = userEvent.setup();
+    // Bindarr listens on 8000 and Arcadarr on 6502 (their own Dockerfiles).
+    for (const [name, example] of [['Bindarr', 'http://192.168.1.10:8000'], ['Arcadarr', 'http://192.168.1.10:6502']]) {
+      await user.click(await screen.findByRole('button', { name: `Set up ${name}` }));
+      const dialog = screen.getByRole('dialog', { name: `Set up ${name}` });
+      expect(within(dialog).getByLabelText(`${name} address`)).toHaveAttribute('placeholder', example);
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    }
+  });
+
   it('tests Radarr, loads its folders and saves without showing the key again', async () => {
     const none = { url: null, root_folder: null, quality_profile_id: null, api_key_set: false, ready: false };
     const fetchMock = mockFetch({

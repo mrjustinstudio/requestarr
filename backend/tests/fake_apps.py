@@ -8,8 +8,8 @@ from copy import deepcopy
 
 import httpx
 
-BINDARR_URL = "http://bindarr.test:8787"
-ARCADARR_URL = "http://arcadarr.test:8789"
+BINDARR_URL = "http://bindarr.test:8000"
+ARCADARR_URL = "http://arcadarr.test:6502"
 BINDARR_KEY = "bbbbbbbbbbbbbbbbbbbbbbbb"
 ARCADARR_KEY = "aaaaaaaaaaaaaaaaaaaaaaaa"
 

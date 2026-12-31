@@ -14,8 +14,8 @@ const EXAMPLE = {
   radarr: 'http://192.168.1.10:7878',
   sonarr: 'http://192.168.1.10:8989',
   lidarr: 'http://192.168.1.10:8686',
-  bindarr: 'http://192.168.1.10:8787',
-  arcadarr: 'http://192.168.1.10:8789',
+  bindarr: 'http://192.168.1.10:8000',
+  arcadarr: 'http://192.168.1.10:6502',
 };
 const WHERE_KEY = labels({
   radarr: N('Its API key is under Settings, General in Radarr.'),

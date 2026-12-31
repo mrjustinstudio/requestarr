@@ -267,6 +267,8 @@ it changes it, and everything you set up keeps working. Three things to know:
   still work with a key).
 
 ### Fixed
+- Settings, Connections: the example addresses for Bindarr and Arcadarr had the wrong ports. They
+  now show 8000 for Bindarr and 6502 for Arcadarr, the ports each app uses.
 - The trailer page (where the phone plays trailers) had no tab icon: its own policy blocked it.
 - Settings, Requests: Lidarr's webhook line had no name ("not checked yet" with nothing before
   it) and no note on where to paste the address. It now says Lidarr, Settings, Connect, +,

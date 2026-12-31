@@ -34,7 +34,7 @@ def test_the_status_lists_what_can_be_asked_for(app, admin_client, fakes):
 
 def test_bindarr_brings_books_and_comics_and_arcadarr_games():
     with SessionLocal() as db:
-        config.save_config(db, "bindarr", {"url": "http://bindarr:8787", "api_key": "b" * 32})
+        config.save_config(db, "bindarr", {"url": "http://bindarr:8000", "api_key": "b" * 32})
         assert requesting.ready_kinds(db) == ["book", "comic", "manga"]
         config.save_config(db, "arcadarr", {"url": "http://arcadarr:8686", "api_key": "a" * 32})
         assert requesting.ready_kinds(db) == ["book", "game", "comic", "manga"]
